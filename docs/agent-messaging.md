@@ -45,6 +45,16 @@ The daemon derives the sender from a turn-scoped capability. Have the supervisor
 
 Keep mailbox writes under the daemon's existing single writer. Extend the store transaction used for run changes so that a wait, its runnable transition and the related mailbox writes commit together. Rebuild runnable waits and pending notifications from SQLite after restart. Page the history by participant or milestone and remove its rows with run deletion. [Run dispatch](../src/run/mod.rs) · [Store](../src/store.rs)
 
+### When working agents check for mail
+
+Notify the recipient as soon as a message is saved. While runs are active, also have the daemon scan the indexed pending deliveries at least once every **five minutes**. One local query covers the coordinator, workers and addressable subagents across those runs. An empty scan consumes no model tokens. Check immediately on startup or resume so a sleeping laptop cannot postpone the first check for another five minutes.
+
+Both paths use the same delivery record. When a notification is lost, the scan finds the pending message and offers it at the next supported input boundary. For an idle recipient, apply the normal wake policy below. A scan counts only as a check by the daemon. Acknowledgment still comes from the recipient, and an outstanding or uncertain delivery attempt retains its existing recovery rules.
+
+Also check at the points where stale information gets expensive. For example, inspect pending mail before starting a long test suite, delegating work to children, or handing off a finished milestone. Use a local adapter hook wherever the harness exposes that boundary. If a message is waiting during a long tool call, present it when the harness next accepts input. Turn-only adapters pick it up in the next eligible prompt. Five minutes bounds detection while the daemon is running. Time until the agent can act depends on the harness.
+
+Test this with a fake clock. Drop the immediate notification just after a scan and verify that the five-minute scan recovers the message. Run several empty intervals and expect zero model invocations. Deliver a required decision during a long tool call and verify that the worker sees it at the first supported boundary, with a single presentation when the notification and timer race.
+
 ### Busy, idle and unavailable recipients
 
 | Recipient | Delivery policy |
