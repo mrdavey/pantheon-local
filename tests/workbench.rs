@@ -243,7 +243,7 @@ fn desktop_profile_roles(h: &Harness) -> Result<()> {
     h.click("Add agent")?;
     h.b.label("Harness").select("hermes-desktop-work")?;
     let model = h.b.role("combobox", "Model ID");
-    model.fill("MoDeL-t")?;
+    model.fill("/MoDeL-t")?;
     h.b.role("option", "local/model-two").visible()?;
     h.b.role("option", "other/fast").absent()?;
     h.b.key("\u{e015}")?;
@@ -734,8 +734,8 @@ fn compare(h: &Harness) -> Result<()> {
     b.label("Feedback for the coordinator")
         .fill("Exact title lookup should survive.")?;
     h.click("Send feedback")?;
-    b.xpath("//button[contains(.,'Needs you') and contains(.,'1')]")
-        .click()?;
+    h.click("Open Needs you")?;
+    h.button("Show all projects").visible()?;
     b.role("heading", "Should this behavior be required?")
         .visible()?;
     h.click("Dismiss")?;
@@ -902,6 +902,14 @@ fn agent_messages(h: &Harness) -> Result<()> {
     h.b.role("alert", "").contains("Temporarily unavailable")?;
     h.click("Try again")?;
 
+    h.click("Map")?;
+    let map = h.b.label("Message map");
+    let edge = map.xpath(".//a[contains(@aria-label,'Open latest exchange')]");
+    edge.focus()?;
+    h.b.key("\u{e007}")?;
+    h.b.label("Message thread").visible()?;
+    h.click("Back to messages")?;
+    h.click("Timeline")?;
     let timeline = h.b.role("region", "Message timeline");
     let reply = timeline.xpath(".//article[.//code='next_cursor']");
     reply.contains("Coordinator")?;
@@ -1219,6 +1227,26 @@ fn live_turn_log(h: &Harness) -> Result<()> {
     }
     let first = log.xpath(".//article[1]");
     first.contains("Live output 27")?;
+    let selected = first.xpath(".//button");
+    selected.focus()?;
+    if selected.attr("aria-expanded")? != "true" {
+        h.b.key("\u{e007}")?;
+    }
+    let rect = first.rect()?;
+    writeln!(
+        writer,
+        "{}",
+        json!({"type":"stdout","text":"Arrived while reading","logged_at":chrono::Utc::now().timestamp_millis()})
+    )?;
+    h.button("Show newer output").visible()?;
+    selected.focused()?;
+    first.contains("Live output 27")?;
+    ensure!(
+        first.rect()?["y"] == rect["y"],
+        "the selected log row moved"
+    );
+    h.click("Show newer output")?;
+    first.contains("Arrived while reading")?;
     let region = h.b.role("region", "Log messages");
     region.focus()?;
     h.b.key("\u{e00f}")?; // Page Down
@@ -1234,14 +1262,18 @@ fn live_turn_log(h: &Harness) -> Result<()> {
         "live updates reset the reading position"
     );
     h.click("Older")?;
-    first.contains("Live output 2")?;
+    first.contains("Live output 3")?;
+    first.xpath(".//button").focus()?;
     writeln!(
         writer,
         "{}",
         json!({"type":"stdout","text":"Another update","logged_at":chrono::Utc::now().timestamp_millis()})
     )?;
+    h.button("Show newer output").visible()?;
+    first.contains("Live output 3")?;
+    first.xpath(".//button").focused()?;
     h.click("Newer")?;
-    first.contains("Live output 27")?;
+    first.contains("Arrived while reading")?;
     h.click("Go live")?;
     first.contains("Another update")?;
     h.click("Pause updates")?;
@@ -1969,6 +2001,8 @@ fn assignment_map(h: &Harness) -> Result<()> {
     }
     b.xpath("//tr[td/button[@data-task='api']]/td[2]").click()?;
     b.role("dialog", "Add persistence.").visible()?;
+    b.text("The persistence owner can verify the storage contract against the foundation commit.")
+        .visible()?;
     h.click("Open milestone foundation")?;
     b.role("dialog", "Create a project explanation.")
         .visible()?;

@@ -38,3 +38,5 @@ Keep mailbox delivery evidence tied to the receiving turn. Qualify queue recover
 Run-scoped worker settings belong in the run’s profile snapshot. Keep milestone clones isolated from the selected project checkout, and read implementation previews from the candidate commit.
 
 Start workers when planning completes. Validate and activate coordinator-proposed acceptance checks automatically. Apply suite revisions between evaluations and require passing evidence from the active suite before landing.
+
+Keep worker escalations in coordinator review. Interactive handoffs retain the originating observation and return to the reviewer before a human question opens. Check ACP model and effort against the active session and keep corrections in the run snapshot and coordinator chat.

@@ -23,6 +23,12 @@ mod tests;
 mod worker;
 mod workspace;
 
+pub struct PreparedTeam {
+    input: Value,
+    profiles: Value,
+    notices: Vec<String>,
+}
+
 pub struct Engine {
     pub dir: PathBuf,
     pub store: Store,
@@ -351,6 +357,7 @@ impl Engine {
                 &r["profiles"],
                 &catalog,
             );
+            t["planned_worker"] = t["worker"].clone();
             t["worker"] = json!(w);
             if let Some(route) = route {
                 t["route"] = route
@@ -444,7 +451,7 @@ impl Engine {
         self.start(input, source["profiles"].clone())
     }
 
-    pub fn start(&self, mut input: Value, mut profiles: Value) -> Result<Value> {
+    pub fn prepare_team(&self, mut input: Value, mut profiles: Value) -> Result<PreparedTeam> {
         pool::configure(&mut input, &mut profiles)?;
         if input["worker_pool"].is_array() {
             adapter::models::discover(
@@ -457,7 +464,6 @@ impl Engine {
                 || input["subagent_limit"].as_u64().is_some_and(|n| n > 0),
             "subagent limit must be positive"
         );
-        let attachments = crate::attachments::unpack(&mut input)?;
         let mode = s(&input, "routing");
         ensure!(routing::mode_valid(mode), "unknown benchmark routing mode");
         ensure!(
@@ -470,18 +476,63 @@ impl Engine {
             num(&input["token_target"]) >= 0,
             "token target cannot be negative"
         );
-        for name in
-            std::iter::once(s(&input, "coordinator").to_owned()).chain(strings(&input["workers"]))
-        {
-            let p = &profiles[&name];
-            ensure!(!p.is_null(), "profile {name:?} is unavailable");
-            adapter::validate(p)?;
-            let binary = adapter::binary(p);
+        let mut notices = Vec::new();
+        let mut checked = HashMap::new();
+        let names = std::iter::once(s(&input, "coordinator").to_owned())
+            .chain(strings(&input["workers"]))
+            .collect::<std::collections::BTreeSet<_>>();
+        for name in names {
+            let profile = &mut profiles[&name];
+            ensure!(!profile.is_null(), "profile {name:?} is unavailable");
+            adapter::validate(profile)?;
+            let binary = adapter::binary(profile);
             ensure!(
                 adapter::installed(&binary),
                 "profile {name:?}: executable {binary:?} is unavailable"
             );
+            if s(profile, "kind") != "custom" {
+                let key = serde_json::to_string(profile)?;
+                let settings = if let Some(existing) = checked.get(&key) {
+                    existing
+                } else {
+                    let result = adapter::models::qualify(profile, &self.dir)
+                        .with_context(|| format!("Check model settings for {name}"))?;
+                    checked.entry(key).or_insert(result)
+                };
+                for field in ["model", "effort"] {
+                    if let Some(notice) =
+                        pool::correct_settings(profile, &name, field, s(settings, field))
+                    {
+                        notices.push(notice);
+                    }
+                }
+            }
         }
+        if !notices.is_empty() {
+            adapter::models::discover(
+                profiles.as_object_mut().context("invalid profiles")?,
+                &self.dir,
+            );
+        }
+        Ok(PreparedTeam {
+            input,
+            profiles,
+            notices,
+        })
+    }
+
+    pub fn start(&self, input: Value, profiles: Value) -> Result<Value> {
+        self.start_prepared(self.prepare_team(input, profiles)?)
+    }
+
+    pub fn start_prepared(&self, team: PreparedTeam) -> Result<Value> {
+        let PreparedTeam {
+            mut input,
+            profiles,
+            notices,
+        } = team;
+        let attachments = crate::attachments::unpack(&mut input)?;
+        let mode = s(&input, "routing");
         let approved = ["checks", "cases"]
             .iter()
             .any(|k| !a(&input["recipe"][k]).is_empty())
@@ -496,6 +547,7 @@ impl Engine {
             "recipe_approved": approved,
             "started": now(), "round_started": now()
         });
+        pool::record_corrections(&mut r, "Model check before planning", &notices);
         // Verify and pin delivery authority before touching the project or its index.
         release::authorize(&mut r, &self.dir)?;
         let from_target = yes(&input["base_from_target"]);

@@ -12,6 +12,8 @@ pub struct Identity {
     pub id: String,
     pub name: String,
     pub milestone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
     pub parent: Option<String>,
 }
 
@@ -50,6 +52,17 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
+    fn without_worker_labels(mut self) -> Self {
+        self.sender.worker = None;
+        for recipient in &mut self.recipients {
+            recipient.identity.worker = None;
+            if let Some(relay) = &mut recipient.relay {
+                relay.worker = None;
+            }
+        }
+        self
+    }
+
     pub fn id(&self) -> String {
         let mut hash = Sha256::new();
         hash.update((self.sender.id.len() as u64).to_be_bytes());
@@ -226,7 +239,9 @@ fn send(tx: &Transaction, run: &str, outgoing: &Outgoing, at: i64) -> Result<boo
         .optional()?;
     if let Some(previous) = previous {
         ensure!(
-            previous == body,
+            previous == body
+                || serde_json::from_slice::<Outgoing>(&previous)?.without_worker_labels()
+                    == outgoing.clone().without_worker_labels(),
             "mail retry key already used with different content"
         );
         return Ok(false);
@@ -617,6 +632,44 @@ fn thread_root(conn: &Connection, run: &str, id: &str) -> Result<String> {
 const PAGE_SIZE: usize = 30;
 
 impl Store {
+    pub fn mail_connections(&self, run: &str) -> Result<Value> {
+        let db = self.lock()?;
+        revision(&db.conn, run)?;
+        // The sequence is unique per run. SQLite's single MAX picks its
+        // corresponding message ID for drill-down, including multicast mail.
+        let mut query = db.conn.prepare_cached(
+            "WITH owners AS (
+                 SELECT 'milestone:' || json_extract(task.value,'$.id') AS mailbox,
+                        json_extract(task.value,'$.worker') AS worker
+                   FROM runs, json_each(runs.body,'$.tasks') task WHERE runs.id=?1
+             ), exchanges AS (
+                 SELECT m.id, m.sequence, m.sender, d.identity AS recipient,
+                        coalesce(json_extract(m.body,'$.sender.worker'),s.worker) AS sender_worker,
+                        coalesce(json_extract(d.body,'$.identity.worker'),r.worker) AS recipient_worker,
+                        json_extract(m.body,'$.sender.name') AS sender_name,
+                        json_extract(d.body,'$.identity.name') AS recipient_name
+                 FROM mail_messages m JOIN mail_deliveries d ON d.run_id=m.run_id AND d.message=m.id
+                 LEFT JOIN owners s ON s.mailbox=m.sender LEFT JOIN owners r ON r.mailbox=d.identity
+                 WHERE m.run_id=?1
+             )
+             SELECT coalesce('worker:' || sender_worker,sender) AS from_agent,
+                    coalesce('worker:' || recipient_worker,recipient) AS to_agent,
+                    COUNT(DISTINCT id),id,MAX(sequence),
+                    coalesce(sender_worker,sender_name),coalesce(recipient_worker,recipient_name)
+             FROM exchanges GROUP BY from_agent,to_agent ORDER BY MAX(sequence) DESC",
+        )?;
+        let rows = query
+            .query_map([run], |row| {
+                Ok(json!({
+                    "sender":row.get::<_,String>(0)?,"recipient":row.get::<_,String>(1)?,
+                    "count":row.get::<_,i64>(2)?,"latest":row.get::<_,String>(3)?,
+                    "sender_name":row.get::<_,String>(5)?,"recipient_name":row.get::<_,String>(6)?
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!(rows))
+    }
+
     pub fn mail_history(&self, run: &str, raw_query: &str, thread: Option<&str>) -> Result<Value> {
         let query = query(raw_query)?;
         let db = self.lock()?;
@@ -731,6 +784,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             milestone: milestone.map(str::to_owned),
+            worker: None,
             parent: None,
         }
     }
@@ -798,6 +852,15 @@ mod tests {
         let store = Store::open(dir.path())?;
         let mut run = store.get("demo")?;
         store.save_with_mail(&mut run, "retry", &[], &[Change::Send(outgoing.clone())])?;
+        assert_eq!(run["mail_revision"], 1);
+        let mut labeled = outgoing.clone();
+        labeled.recipients[0].identity.worker = Some("codex-scout".into());
+        store.save_with_mail(
+            &mut run,
+            "retry after upgrade",
+            &[],
+            &[Change::Send(labeled)],
+        )?;
         assert_eq!(run["mail_revision"], 1);
         let mut altered = outgoing.clone();
         altered.text.push_str(" different content");
@@ -916,6 +979,33 @@ mod tests {
     }
 
     #[test]
+    fn connections_count_multicast_once_per_worker() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut run = saved_run(&store, "demo")?;
+        run["tasks"] =
+            json!([{"id":"api","worker":"Codex Finch"},{"id":"tests","worker":"Codex Finch"}]);
+        let mut message = outgoing("multicast");
+        message.recipients = vec![
+            destination("milestone:api", Some("api")),
+            destination("milestone:tests", Some("tests")),
+        ];
+        for recipient in &mut message.recipients {
+            recipient.identity.worker = Some("Codex Finch".into());
+        }
+        let latest = message.id();
+        store.save_with_mail(&mut run, "send", &[], &[Change::Send(message)])?;
+        run["tasks"][0]["worker"] = json!("New owner");
+        store.save(&mut run, "reassigned", &[])?;
+        let edges = store.mail_connections("demo")?;
+        assert_eq!(edges.as_array().unwrap().len(), 1);
+        assert_eq!(edges[0]["recipient_name"], "Codex Finch");
+        assert_eq!(edges[0]["count"], 1);
+        assert_eq!(edges[0]["latest"], latest);
+        Ok(())
+    }
+
+    #[test]
     fn history_is_scoped_paged_and_read_only_when_replies_and_receipts_change() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
@@ -930,6 +1020,9 @@ mod tests {
         let first = store.mail_history("demo", "participant=ui-worker&round=2", None)?;
         assert_eq!(first["messages"].as_array().unwrap().len(), PAGE_SIZE);
         assert_eq!(first["participants"].as_array().unwrap().len(), 5);
+        let edges = store.mail_connections("demo")?;
+        assert_eq!(edges[0]["count"], PAGE_SIZE + 1);
+        assert_eq!(edges[0]["latest"], first["messages"][0]["id"]);
         let next = first["next"].as_str().unwrap();
         assert!(
             store

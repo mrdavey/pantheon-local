@@ -68,12 +68,27 @@ request!(Metric {
 });
 
 request!(Task{
-    id:String,goal:String,consult:String,worker:String,eligible_workers:Vec<String>,class:String,depends:Vec<String>,paths:Vec<String>,variant:String,
+    id:String,goal:String,assignment_reason:String,consult:String,worker:String,eligible_workers:Vec<String>,class:String,depends:Vec<String>,paths:Vec<String>,variant:String,
     parent:String,donors:Vec<String>,round:i64,conflict:String,route:Value,delivered:i64,alternative:String,
     state:String,workspace:String,base:String,commit:String,session:String,question:String,reply:String,
     finding:String,repair_base:String,notes:Vec<String>
 });
 request!(Plan{title:String,tasks:Vec<Task>,recipe:Recipe,question:String,read_ids:Vec<String>});
+#[derive(Deserialize)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum DecisionReview {
+    Revision(i64),
+    Entries(Vec<ReviewedDecision>),
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct ReviewedDecision {
+    id: String,
+    revision: i64,
+}
+
 request!(Worker {
     status: String,
     files: Vec<String>,
@@ -81,7 +96,7 @@ request!(Worker {
     message: String,
     recipient: String,
     read_ids: Vec<String>,
-    reviewed_decisions: i64,
+    reviewed_decisions: DecisionReview,
     messages: Vec<WorkerMail>
 });
 request!(WorkerMail{id:String,to:Vec<String>,kind:String,text:String,reply_to:String});

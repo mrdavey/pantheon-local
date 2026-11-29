@@ -98,3 +98,13 @@
   .mail-delivery .disclosure-trigger, .mail-more-recipients, .mail-filters select { min-height: 2.75rem; }
   .mail-message { padding: .55rem .6rem; }
 }
+
+.mail-layout { display:flex; gap:.4rem; margin-bottom:.8rem; }
+.mail-map { display:grid; gap:.6rem; padding:.8rem; border:1px solid var(--line); border-radius:var(--radius); background:var(--canvas); }
+.mail-edge { display:grid; grid-template-columns:minmax(0,1fr) minmax(3.5rem,.5fr) minmax(0,1fr); align-items:center; color:var(--ink); text-align:center; text-decoration:none; }
+.mail-edge > span:not(.mail-edge-line) { padding:.55rem; border:1px solid var(--line); border-radius:var(--radius); background:var(--paper); overflow-wrap:anywhere; }
+.mail-edge:hover > span, .mail-edge:focus-visible > span { border-color:var(--clay); }
+.mail-edge-line { display:flex; align-items:center; justify-content:center; position:relative; color:var(--clay); }
+.mail-edge-line::before { content:""; position:absolute; width:100%; border-top:2px solid currentColor; }
+.mail-edge-line svg { width:1rem; position:absolute; right:-.1rem; }
+.mail-edge-line b { position:relative; padding:.1rem .35rem; background:var(--canvas); }

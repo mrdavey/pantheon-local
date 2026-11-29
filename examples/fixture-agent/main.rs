@@ -161,6 +161,22 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
+    if !name.starts_with("mock-") && args.last().is_some_and(|arg| arg == "acp") {
+        use std::io::BufRead;
+        for line in std::io::stdin().lock().lines() {
+            let request: serde_json::Value = serde_json::from_str(&line?)?;
+            let result = match request["method"].as_str() {
+                Some("initialize") => json!({"agentCapabilities":{}}),
+                Some("session/new") => json!({"sessionId":"probe","configOptions":[
+                    {"id":"model","category":"model","type":"select","currentValue":"fixture-fast","options":[{"value":"fixture-fast"},{"value":"local/model-two"},{"value":"other/fast"},{"value":"local-model-two"}]},
+                    {"id":"effort","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low"},{"value":"high"}]}]}),
+                Some("session/set_config_option") => json!({}),
+                _ => anyhow::bail!("unexpected model probe request"),
+            };
+            println!("{}", json!({"id":request["id"],"result":result}));
+        }
+        return Ok(());
+    }
     if args[1..] == ["models"] {
         println!("fixture-fast\tFixture Fast");
         return Ok(());

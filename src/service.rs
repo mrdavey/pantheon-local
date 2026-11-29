@@ -483,7 +483,7 @@ impl Local {
                 let profile = cfg["profiles"]
                     .get(name.as_ref())
                     .context("agent profile not found")?;
-                Ok(json!(adapter::models::catalog(profile, &self.dir)))
+                Ok(json!(adapter::models::catalog(profile, &self.dir)?))
             }
             ("GET", ["setup", "status"]) => {
                 let mut cfg = setup(&self.dir)?;
@@ -576,6 +576,7 @@ impl Local {
                 .map(experiment::public)
                 .collect()),
             ("GET", ["runs", id]) => Ok(experiment::public(self.engine.store.get(id)?)),
+            ("GET", ["runs", id, "message-connections"]) => self.engine.store.mail_connections(id),
             ("GET", ["runs", id, "messages"]) => self.engine.store.mail_history(id, query, None),
             ("GET", ["runs", id, "messages", message]) => Ok(serde_json::to_value(
                 self.engine.store.mail_message(id, message)?,
@@ -599,7 +600,8 @@ impl Local {
                     })
                     .unwrap_or_else(|| input["workers"].clone());
                 let prefs = json!({"coordinator":input["coordinator"],"workers":preferred});
-                let run = self.mutate(|e| e.start(input, cfg["profiles"].clone()))?;
+                let team = self.engine.prepare_team(input, cfg["profiles"].clone())?;
+                let run = self.mutate(|e| e.start_prepared(team))?;
                 if let Err(err) = write_local(&self.dir.join("roles.json"), &prefs) {
                     eprintln!("saving role preferences: {err}")
                 }
@@ -1127,6 +1129,7 @@ mod mail_api_tests {
             sender: Identity {
                 id: "coordinator".into(),
                 name: "Coordinator".into(),
+                worker: None,
                 milestone: None,
                 parent: None,
             },
@@ -1134,6 +1137,7 @@ mod mail_api_tests {
                 identity: Identity {
                     id: "milestone:api".into(),
                     name: "API worker".into(),
+                    worker: None,
                     milestone: Some("api".into()),
                     parent: None,
                 },

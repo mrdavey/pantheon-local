@@ -27,7 +27,7 @@ import "./style.css";
 import "./work.css";
 import { DiffExplorer, TurnOutput } from "./evidence.jsx";
 import { Markdown } from "./markdown.jsx";
-import { runTitle, runProjectPath, runInitials, shortSummary, blockedTasks } from "./run-summary.js";
+import { runTitle, runProjectPath, runInitials, shortSummary, activeInboxItem, inboxItems } from "./run-summary.js";
 import { AgentSetup } from "./setup.jsx";
 import { Brief } from "./brief.jsx";
 import { Experiment, Inbox, ReleaseList } from "./experiments.jsx";
@@ -190,7 +190,7 @@ function defaultTab(run) {
   return run.selection && (run.input.compare || ["auto", "deploy"].includes(run.input.delivery)) ? "experiment" : "milestones";
 }
 
-function RunView({ run, send, perform, busy, openRun, openInbox, settings, route, verifyImplementation, connected }) {
+function RunView({ projectIssues, run, send, perform, busy, openRun, openInbox, settings, route, verifyImplementation, connected }) {
   const tabs = {milestones:"work",agents:"agents",chat:"chat",messages:"messages",activity:"activity",metrics:"metrics",experiment:"experiment"};
   const implementations = successful(run);
   if (implementations.length) tabs.implementations = "implementations";
@@ -217,7 +217,6 @@ function RunView({ run, send, perform, busy, openRun, openInbox, settings, route
     setChatRequest({kind, id, key: crypto.randomUUID()});
   };
   const act = (body) => send(run, body);
-  const questions = (run.inbox || []).filter((q) => q.state === "open" && (q.source !== "plan" || run.state !== "question"));
   const landed = run.state === "landed" && run.detail;
   const showExperiment = () => { setExperimentOpened(true); setTab("experiment"); };
 
@@ -232,6 +231,10 @@ function RunView({ run, send, perform, busy, openRun, openInbox, settings, route
         {settings}
       </div>
     </header>
+    {projectIssues.length > 0 && <div className="notice project-inbox-banner" role="status">
+      <div><strong>Needs you</strong><span>{projectIssues.length === 1 ? shortSummary(projectIssues[0].issue.text || projectIssues[0].issue.finding || projectIssues[0].issue.id) : `${projectIssues.length} items need your attention in this project.`}</span></div>
+      <Button variant="outline" onClick={openInbox}>Open Needs you</Button>
+    </div>}
     <div className="run-body">
     <nav className="run-tabs" aria-label="Run views">
       {implementations.length > 0 && <Button variant="outline" aria-pressed={view === "implementations"} onClick={() => setTab("implementations")}><PackageCheck/>Implementations</Button>}
@@ -247,10 +250,7 @@ function RunView({ run, send, perform, busy, openRun, openInbox, settings, route
     <div hidden={view !== "work"}>
     {run.detail && !landed && <div className="notice" role="status"><Markdown>{run.detail}</Markdown></div>}
     {run.question && run.state === "question" && <Question key={run.question} text={run.question} busy={busy} onAnswer={(text) => act({ kind: "answer", text })} />}
-    {questions.length > 0 && <div className="notice">
-      <span>{questions.length === 1 ? shortSummary(questions[0].text) : `${questions.length} open questions for this run.`}</span>{" "}
-      <Button variant="outline" className="text-button" onClick={openInbox}>Open Needs you</Button>
-    </div>}
+
     </div>
     {view === "implementations" && <section aria-label="Successful implementations">
       {implementations.map(candidate => <Candidate key={candidate.id} name={implementationLabel(candidate)} landed={run.landed_implementation_ids?.includes(candidate.id)}
@@ -433,8 +433,10 @@ function App() {
     if (setup && !["run","setup","inbox","new","runs"].includes(route.page)) changeRoute({page:runs.length ? "runs" : "new"}, {reset:true, replace:true});
     if (setup && !runs.length && selection === "runs") changeRoute({page:"new"}, {reset:true, replace:true});
   }, [setup, runs.length, selection, route.page]);
-  const outstanding = runs.reduce((total, r) => total + (r.inbox || []).filter((q) => q.state === "open" && !q.inbox_dismissed).length + blockedTasks(r).filter(task => !task.inbox_dismissed).length, 0);
+  const inbox = runs.flatMap(inboxItems).filter(activeInboxItem);
+  const outstanding = inbox.length;
   const current = runs.find((run) => run.id === selection);
+  const projectIssues = current ? inbox.filter(({run}) => (run.project || run.id) === (current.project || current.id)) : [];
   const loadingRun = connectionError?.status !== 401 &&
     ((current && runLoadingMessage(current)) || runs.map(conversationLoadingMessage).find(Boolean));
   const followup = route.page === "new" && route.from ? runs.find(run =>
@@ -451,7 +453,7 @@ function App() {
   };
   const onCreate = (run) => {
     apply(run);
-    setSetup((config) => ({ ...config, coordinator: run.input.coordinator, workers: run.input.workers }));
+    setSetup((config) => ({ ...config, coordinator: run.input.coordinator_profile || run.input.coordinator, workers: run.input.worker_pool?.map(slot => slot.profile) || run.input.workers }));
     setAgentChoice(null);
     setDraftVersion((value) => value + 1);
     navigate(run.id);
@@ -526,10 +528,7 @@ function App() {
       </div>}
       {selection === "runs" && setup && <RunsIndex {...{runs,navigate,route}}/>}
       {setup && route.page === "run" && !current && <section><h1>Run unavailable</h1><Button onClick={()=>navigate(runs.length ? "runs" : "")}>Back to runs</Button></section>}
-      {current ? <RunView route={route} key={current.id} run={current} verifyImplementation={verifyImplementation} connected={!connectionError} settings={settingsButton(current)} openRun={navigate} openInbox={() => {
-        navigate("inbox");
-        if (current.inbox?.some(q => q.state === "open" && q.inbox_dismissed)) changeRoute({history:"open"}, {replace:true});
-      }} {...{ send, perform, busy }} /> :
+      {current ? <RunView route={route} key={current.id} run={current} verifyImplementation={verifyImplementation} connected={!connectionError} settings={settingsButton(current)} openRun={navigate} projectIssues={projectIssues} openInbox={() => changeRoute({page:"inbox", project:current.project || current.id}, {reset:true})} {...{ send, perform, busy }} /> :
         selection === "inbox" ? <Inbox runs={runs} act={send} open={navigate} busy={busy} /> :
         selection === "setup" ? <AgentSetup api={api} {...{ report, checking }} error={checkError} refresh={refreshAgents} saveModel={updateModel} onContinue={useAgent} /> :
         null}

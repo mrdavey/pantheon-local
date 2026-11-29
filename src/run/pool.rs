@@ -1,5 +1,86 @@
 use super::*;
 
+// Friendly member words shared with Pantheon.talk.
+const WORDS: &[&str] = &[
+    "warrior",
+    "gogetter",
+    "trailblazer",
+    "pathfinder",
+    "builder",
+    "explorer",
+    "pioneer",
+    "champion",
+    "spark",
+    "scout",
+    "maker",
+    "doer",
+    "achiever",
+    "navigator",
+    "discoverer",
+    "creator",
+    "inventor",
+    "solver",
+    "dreamer",
+    "helper",
+    "teammate",
+    "partner",
+    "ally",
+    "guide",
+    "ranger",
+    "voyager",
+    "adventurer",
+    "climber",
+    "runner",
+    "sprinter",
+    "strider",
+    "seeker",
+    "thinker",
+    "learner",
+    "challenger",
+    "catalyst",
+    "motivator",
+    "uplifter",
+    "encourager",
+    "organizer",
+    "planner",
+    "finisher",
+    "activator",
+    "energizer",
+    "brightener",
+    "connector",
+    "collaborator",
+    "supporter",
+    "defender",
+    "guardian",
+    "prospector",
+    "forerunner",
+    "pacesetter",
+    "pacemaker",
+    "peacemaker",
+    "bridgebuilder",
+    "changemaker",
+    "problemsolver",
+    "groundbreaker",
+    "wayfinder",
+    "nevergiveup",
+    "optimist",
+];
+
+fn member_name(base: &str, profiles: &Value) -> String {
+    let start = rand::random_range(0..WORDS.len());
+    for offset in 0usize.. {
+        let word = WORDS[(start + offset) % WORDS.len()];
+        let mut name = format!("{base}-{word}");
+        if offset >= WORDS.len() {
+            name.push_str(&format!("-{}", offset / WORDS.len() + 1));
+        }
+        if profiles.get(&name).is_none() {
+            return name;
+        }
+    }
+    unreachable!()
+}
+
 fn apply_settings(profile: &mut Value, settings: &Value) -> Result<()> {
     for key in ["model", "effort"] {
         let Some(value) = settings[key].as_str() else {
@@ -21,6 +102,42 @@ fn apply_settings(profile: &mut Value, settings: &Value) -> Result<()> {
         profile[format!("benchmark_{key}")] = json!(value);
     }
     adapter::validate(profile)
+}
+
+pub(super) fn correct_settings(
+    profile: &mut Value,
+    name: &str,
+    field: &str,
+    effective: &str,
+) -> Option<String> {
+    let previous = s(profile, field);
+    if previous == effective {
+        return None;
+    }
+    let describe = |value: &str| {
+        if value.is_empty() {
+            "the harness default".to_owned()
+        } else {
+            value.to_owned()
+        }
+    };
+    let note = format!(
+        "{name} changed {field} from {} to {}.",
+        describe(previous),
+        describe(effective)
+    );
+    profile[field] = json!(effective);
+    profile[format!("benchmark_{field}")] = json!(effective);
+    Some(note)
+}
+
+pub(super) fn record_corrections(run: &mut Value, title: &str, notices: &[String]) {
+    if !notices.is_empty() {
+        push(
+            &mut run["conversation"],
+            json!({"id":uid(),"role":"coordinator","text":format!("{title}\n\n{}",notices.join("\n\n"))}),
+        );
+    }
 }
 
 /// Expand per-run slots into the same named profiles used by every dispatch path.
@@ -49,19 +166,27 @@ pub(super) fn configure(input: &mut Value, profiles: &mut Value) -> Result<()> {
                 .context("unknown worker profile")?
                 .clone();
             apply_settings(&mut profile, slot)?;
-            let mut id = base.to_owned();
-            if ids.contains(&id) || id == s(input, "coordinator") {
-                let mut suffix = 2;
-                loop {
-                    id = format!("{base}-{suffix}");
-                    if profiles.get(&id).is_none() {
-                        break;
-                    }
-                    suffix += 1;
-                }
-            }
+            let id = if profile["kind"] != "custom"
+                || ids.iter().any(|id| id == base)
+                || base == s(input, "coordinator")
+            {
+                member_name(base, profiles)
+            } else {
+                base.to_owned()
+            };
             profiles[&id] = profile;
             ids.push(id);
+        }
+        let coordinator = s(input, "coordinator").to_owned();
+        if let Some(profile) = profiles
+            .get(&coordinator)
+            .filter(|p| p["kind"] != "custom")
+            .cloned()
+        {
+            let name = member_name(&coordinator, profiles);
+            profiles[&name] = profile;
+            input["coordinator_profile"] = json!(coordinator);
+            input["coordinator"] = json!(name);
         }
         input["min_workers"] = json!(ids.len());
         input["workers"] = json!(ids);
@@ -90,18 +215,23 @@ mod tests {
             {"profile":"codex","model":"alpha","effort":"high"},{"profile":"codex","model":"beta","effort":"low"},
             {"profile":"ag","model":"first","effort":"medium"},{"profile":"ag","model":"second","effort":"high"}]});
         configure(&mut input, &mut profiles)?;
+        let ids = strings(&input["workers"]);
         assert_eq!(
-            input["workers"],
-            json!(["codex-3", "codex-4", "ag", "ag-2"])
+            ids.iter().collect::<std::collections::HashSet<_>>().len(),
+            4
         );
+        assert!(ids[..2].iter().all(|id| {
+            id.strip_prefix("codex-")
+                .is_some_and(|word| WORDS.contains(&word))
+        }));
         assert_eq!(input["min_workers"], 4);
-        assert_eq!(profiles["codex"]["model"], "coordinator-only");
-        assert_eq!(profiles["codex-3"]["effort"], "high");
-        assert_eq!(profiles["codex-4"]["model"], "beta");
-        assert_eq!(profiles["ag"]["model"], "first");
-        assert_eq!(profiles["ag"]["effort"], "medium");
-        assert_eq!(profiles["ag-2"]["model"], "second");
-        assert_eq!(profiles["ag-2"]["effort"], "high");
+        let coordinator = s(&input, "coordinator");
+        assert!(coordinator.starts_with("codex-") && !ids.contains(&coordinator.to_owned()));
+        assert_eq!(profiles[coordinator]["model"], "coordinator-only");
+        assert_eq!(profiles[&ids[0]]["effort"], "high");
+        assert_eq!(profiles[&ids[1]]["model"], "beta");
+        assert_eq!(profiles[&ids[2]]["model"], "first");
+        assert_eq!(profiles[&ids[3]]["effort"], "high");
         assert!(
             configure(
                 &mut json!({"worker_pool":[{"profile":"missing"}]}),

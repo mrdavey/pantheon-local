@@ -23,6 +23,10 @@ To report native subagents in **Agents**, give each child a stable ID within the
 
 Use `reasoning_tokens` only when the harness reports a cumulative count for the current turn. A child may report a result without streaming its transcript.
 
+## Model checks
+
+Antigravity and Hermes model suggestions come from a fresh ACP session. Startup checks the selected model and the effort choices available after selecting it, without submitting a prompt. Pantheon converts supported combined Antigravity IDs into model and effort. If a choice disappears, the run uses the harness default and records the change in coordinator chat. Codex checks explicit overrides against its live catalog when available. Claude provides local settings and sign-in status. A successful preflight cannot establish remote quota or guarantee provider authorization for inference.
+
 ## Agent mail
 
 Worker questions, findings and coordinator replies are recorded with sender and recipient. Pantheon includes queued mail in an eligible turn's prompt. Any mail-enabled role can include `read_ids` for messages it explicitly read. A worker can also include `messages` for addressed exchanges at handoff. A message entry has an `id`, `text` and either `to` with recipient addresses or `reply_to` with the original message ID. A worker reporting completion after a required decision also returns the `reviewed_decisions` revision from its prompt. If more decisions are pending, Pantheon resumes the same checkout with the next batch.

@@ -196,6 +196,14 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
     {
         let control = st.control.lock().unwrap();
         if let Some(mail) = &control.mail
+            && path == mail.path.replace("/messages", "/message-connections")
+        {
+            return Ok(reply(
+                StatusCode::OK,
+                json!([{"sender":"coordinator","recipient":"worker:writer","sender_name":"Coordinator (first)","recipient_name":"writer","count":3,"latest":mail.answer["id"]}]),
+            ));
+        }
+        if let Some(mail) = &control.mail
             && let Some(suffix) = path.strip_prefix(&mail.path)
         {
             let result = if parts.method != "GET" {

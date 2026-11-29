@@ -20,6 +20,9 @@ pub(super) fn respond(prompt: &str, ctx: &Value) -> Result<Value> {
                 actions.push(json!({"id":"create-replacement","kind":"delegate","tasks":[task("replacement","Verify the correct base","writer",Value::Null)]}));
                 actions.push(json!({"id":"replace","kind":"supersede_milestone","ref":reference,"replacement":"replacement","text":"Use the clean verification checkout"}));
             }
+            "worker-question" if reference=="team-view" => actions.push(json!({
+                "id":"check-product-choice","kind":"ask","ref":id,"question":{"text":event["text"],"tasks":[reference],"blocking":true}
+            })),
             "worker-question" if reference=="team-format"=>{
                 let answer=decision(ctx,"Which date format?").context("missing date decision")?;
                 actions.extend([json!({"id":"answer-format","kind":"reply_to_worker","ref":"team-format","text":answer}),

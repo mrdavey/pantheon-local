@@ -183,7 +183,7 @@ pub(super) fn respond(prompt: &str, ctx: &Value) -> Result<Value> {
                     } else {
                         "Implement persistence."
                     },
-                    json!({"depends":["foundation"]}),
+                    json!({"depends":["foundation"],"assignment_reason":"The persistence owner can verify the storage contract against the foundation commit."}),
                 ),
                 task(
                     "ui",

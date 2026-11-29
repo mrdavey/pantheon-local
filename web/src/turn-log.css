@@ -16,3 +16,5 @@
 @media(max-width:760px) { .log-controls button { min-height:2.75rem; } .log-messages { max-height:48dvh; } }
 
 .paged-log .raw-log-line pre { margin:.2rem 0 0; overflow-wrap:anywhere; }
+
+.log-messages [aria-current="true"] { box-shadow:inset 3px 0 var(--clay); background:var(--rail); }

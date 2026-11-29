@@ -522,7 +522,46 @@ pub fn decode_outcome(text: &str) -> Result<Value> {
 }
 
 pub fn decode_typed_outcome(role: &str, text: &str) -> Result<Value> {
-    let value = decode_outcome(text)?;
+    let mut value = decode_outcome(text)?;
+    if role == "worker"
+        && let Some(fields) = value.as_object_mut()
+        && let Some(revision) = fields.remove("reviewed_decision_revision")
+    {
+        let recorded = fields
+            .entry("reviewed_decisions")
+            .or_insert_with(|| revision.clone());
+        ensure!(
+            revision.is_i64() && *recorded == revision,
+            "inconsistent decision revision"
+        );
+    }
+    if role == "chat" {
+        for task in value
+            .get_mut("tasks")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(fields) = task.as_object_mut() {
+                for (alias, key) in [
+                    ("path_scopes", "paths"),
+                    ("fallback_workers", "eligible_workers"),
+                ] {
+                    if let Some(mut list) = fields.remove(alias) {
+                        if alias == "fallback_workers"
+                            && let Some(ids) = list.as_array_mut()
+                            && let Some(owner) = fields.get("worker")
+                            && !ids.contains(owner)
+                        {
+                            ids.push(owner.clone());
+                        }
+                        let canonical = fields.entry(key).or_insert_with(|| list.clone());
+                        ensure!(*canonical == list, "conflicting milestone {key}");
+                    }
+                }
+            }
+        }
+    }
     crate::wire::validate_outcome(&value, role)?;
     Ok(value)
 }
@@ -759,6 +798,14 @@ mod tests {
         assert_eq!(result["text"], "done");
         assert_eq!(result["acp_usage"]["totalTokens"], 170);
         assert_eq!(result["acp_model"], "gemini-fixture");
+        let mut drifted = request.clone();
+        drifted["profile"]["model"] = json!("retired-model");
+        let repaired = run(&drifted, None, |_| {});
+        assert_eq!(repaired["text"], "done");
+        assert_eq!(
+            repaired["settings_adjustment"]["model"],
+            json!({"from":"retired-model","to":""})
+        );
         metrics
             .into_inner()
             .unwrap()

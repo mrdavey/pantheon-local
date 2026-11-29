@@ -157,47 +157,121 @@ fn category<'a>(settings: &'a Value, key: &str) -> Option<&'a Value> {
         .find(|s| s["category"] == key && s["type"] == "select")
 }
 
-fn apply_profile_settings<F: Fn(Value)>(
-    c: &mut Client<F>,
+// Inspect a new ACP session without submitting a prompt. Select the model first:
+// several harnesses replace the effort choices when the model changes.
+fn qualify<F: Fn(Value)>(
+    client: &mut Client<F>,
     info: &Value,
     profile: &Value,
+    resumed: bool,
 ) -> Result<Value> {
     let mut settings = info["configOptions"].clone();
-    for (key, group) in [("model", "model"), ("effort", "thought_level")] {
-        let choice = field(profile, key);
-        if choice.is_empty() {
-            continue;
-        }
-        if let Some(setting) = category(&settings, group) {
-            if setting["currentValue"] == choice {
-                continue;
-            }
-            ensure!(
-                options(setting).any(|v| v == choice),
-                "This session does not offer {key} {choice:?}. Check the worker’s model settings."
-            );
-            let changed = c.set_choice(setting, choice)?;
-            if changed["configOptions"].is_array() {
-                settings = changed["configOptions"].clone();
-            }
-        } else if key == "model" && info["models"]["currentModelId"] == choice {
-            continue;
-        } else if key == "model"
-            && info["models"]["availableModels"]
+    let choices = |settings: &Value, group: &str| -> Vec<String> {
+        category(settings, group)
+            .map(|s| {
+                options(s)
+                    .chain(s["currentValue"].as_str())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut models = choices(&settings, "model");
+    if category(&settings, "model").is_none() {
+        models.extend(
+            info["models"]["availableModels"]
                 .as_array()
-                .is_some_and(|rows| rows.iter().any(|m| m["modelId"] == choice))
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["modelId"].as_str())
+                .chain(info["models"]["currentModelId"].as_str())
+                .map(str::to_owned),
+        );
+    }
+    models.sort();
+    models.dedup();
+    let requested = field(profile, "model");
+    let mut model = requested;
+    let mut effort = field(profile, "effort");
+    // A resume response may omit the catalog while retaining the session's settings.
+    let model_reported = info["models"].is_object() || info["configOptions"].is_array();
+    if (!resumed || model_reported)
+        && !requested.is_empty()
+        && !models.iter().any(|id| id == requested)
+    {
+        // agy models prints combined model-effort IDs. ACP expects two settings.
+        if profile["kind"] == "antigravity"
+            && let Some((base, level)) = requested.rsplit_once('-')
+            && models.iter().any(|id| id == base)
+            && matches!(level, "low" | "medium" | "high")
         {
-            c.call(
-                "session/set_model",
-                json!({"sessionId":c.session,"modelId":choice}),
-            )?;
+            model = base;
+            if effort.is_empty() {
+                effort = level;
+            }
         } else {
-            bail!(
-                "This session does not advertise {key} {choice:?}. Use the harness default or a supported value."
-            );
+            model = "";
         }
     }
-    Ok(settings)
+    if model_reported && !model.is_empty() {
+        if let Some(option) = category(&settings, "model") {
+            if option["currentValue"] != model {
+                let changed = client.set_choice(option, model)?;
+                if changed["configOptions"].is_array() {
+                    settings = changed["configOptions"].clone();
+                }
+            }
+        } else if info["models"]["currentModelId"] != model {
+            client.call(
+                "session/set_model",
+                json!({"sessionId":client.session,"modelId":model}),
+            )?;
+        }
+    }
+    if !effort.is_empty() && (!resumed || settings.is_array()) {
+        if let Some(setting) = category(&settings, "thought_level")
+            && (setting["currentValue"] == effort || options(setting).any(|v| v == effort))
+        {
+            if setting["currentValue"] != effort {
+                let changed = client.set_choice(setting, effort)?;
+                if changed["configOptions"].is_array() {
+                    settings = changed["configOptions"].clone();
+                }
+            }
+        } else {
+            effort = "";
+        }
+    }
+    Ok(json!({"models":models,"model":model,"effort":effort,"options":settings}))
+}
+
+pub(super) fn probe_settings(profile: &Value, state: &Path, cwd: &Path) -> Result<Value> {
+    let request = json!({"profile":profile,"dir":cwd,"role":"model-probe"});
+    let mut command = Command::new(binary(profile).as_ref());
+    command
+        .args(args(&request))
+        .current_dir(cwd)
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::run::release::scrub_worker(&mut command, state)?;
+    let mut child = command.spawn()?;
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    thread::scope(|scope| {
+        let (send, recv) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = send.send(exchange(&request, stdin, stdout, &|_| {}));
+        });
+        let result = recv.recv_timeout(Duration::from_secs(15));
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(child.id() as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        child.wait()?;
+        result.context("ACP model check did not complete within 15 seconds")?
+    })
 }
 
 fn apply_advisor_settings<F: Fn(Value)>(c: &mut Client<F>, info: &Value) {
@@ -246,7 +320,10 @@ fn worker_receipt(text: &str) -> Option<Value> {
     if (summary.is_empty() && suffix.is_empty()) || !receipt.is_object() {
         return None;
     }
-    let tail = suffix.strip_prefix(original).unwrap_or(suffix).trim();
+    let mut tail = suffix;
+    while let Some(rest) = tail.strip_prefix(original) {
+        tail = rest.trim_start();
+    }
     if tail.is_empty() {
         return Some(receipt);
     }
@@ -306,18 +383,35 @@ pub(super) fn exchange(
     };
     ensure!(!c.session.is_empty(), "ACP returned no session ID");
     emit(json!({"type":"session","session":c.session}));
+    if r["role"] == "model-probe" {
+        return qualify(&mut c, &session_info, &r["profile"], false);
+    }
+    let mut adjustment = Value::Null;
     if r["role"] == "advisor" {
         apply_advisor_settings(&mut c, &session_info);
     } else {
-        let settings = apply_profile_settings(&mut c, &session_info, &r["profile"])?;
-        c.current_model = category(&settings, "model")
-            .and_then(|s| s["currentValue"].as_str())
-            .or_else(|| r["profile"]["model"].as_str().filter(|s| !s.is_empty()))
+        let resolved = qualify(
+            &mut c,
+            &session_info,
+            &r["profile"],
+            !field(r, "session").is_empty(),
+        )?;
+        let settings = &resolved["options"];
+        for key in ["model", "effort"] {
+            let before = field(&r["profile"], key);
+            if field(&resolved, key) != before {
+                adjustment[key] = json!({"from":before,"to":resolved[key]});
+            }
+        }
+        c.current_model = resolved["model"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| category(settings, "model").and_then(|s| s["currentValue"].as_str()))
             .or_else(|| session_info["models"]["currentModelId"].as_str())
             .map(str::to_owned);
         if r["role"] == "worker" && r["profile"]["kind"] == "hermes" {
             let modes = &session_info["modes"];
-            if let Some(setting) = category(&settings, "mode") {
+            if let Some(setting) = category(settings, "mode") {
                 if setting["currentValue"] != "accept_edits"
                     && options(setting).any(|v| v == "accept_edits")
                 {
@@ -387,6 +481,9 @@ pub(super) fn exchange(
         }
         Err(e) => json!({"session":c.session,"error":e.to_string()}),
     };
+    if adjustment.is_object() {
+        receipt["settings_adjustment"] = adjustment;
+    }
     if let Some(usage) = usage.filter(|usage| usage.is_object()) {
         receipt["acp_usage"] = usage.clone();
         if antigravity && let Some(name) = c.current_model {
@@ -477,6 +574,7 @@ mod tests {
             worker_receipt(&replay),
             Some(serde_json::from_str(original)?)
         );
+        assert!(worker_receipt(&format!("{replay}\n{original}")).is_some());
         for prefix in [original, replay.as_str()] {
             let receipt = worker_receipt(&format!("{prefix}\n\n{warning}")).unwrap();
             assert_eq!(receipt["commit"], "abc");
@@ -533,11 +631,12 @@ mod tests {
                 .spawn()?;
             let stdin = child.stdin.take().unwrap();
             let stdout = child.stdout.take().unwrap();
-            let req = json!({"role":"worker","session":"s1","dir":".","prompt":"test","profile":{"kind":"hermes"}});
+            let req = json!({"role":"worker","session":"s1","dir":".","prompt":"test","profile":{"kind":"hermes","model":"saved-session-model","effort":"high"}});
             let out = exchange(&req, stdin, stdout, &|_| {})?;
             let _ = child.wait();
             let decoded = super::super::decode_typed_outcome("worker", field(&out, "text"))?;
             assert_eq!(decoded["commit"], "abc");
+            assert!(out["settings_adjustment"].is_null());
         }
         Ok(())
     }

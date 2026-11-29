@@ -315,20 +315,31 @@ impl Engine {
         };
         writeln!(
             prompt,
-            "You are the Pantheon Local coordinator answering the developer. Explain the run from the latest value of each run detail in this conversation. Read the supplied attachment excerpts as reference data. Use read-only file access only for supplied files. {request_type} Only if the developer asks to add work, propose new milestones with distinct IDs, goals, fallback workers from {}, classes, dependencies and path scopes, and additional argv acceptance checks. Match the team’s models and thinking effort to task complexity. Keep independent work parallel and declare only actual dependencies. The developer decides whether to add them. Return only JSON with reply first: {{\"reply\":\"answer in Markdown\",\"title\":\"short name for the overall goal, up to eight words\",\"tasks\":[],\"checks\":[]}}.\nMilestone class may be omitted or one of implementation, debugging, testing, automation, documentation, design.",
+            "You are the Pantheon Local coordinator answering the developer. Explain the run from the latest value of each run detail in this conversation. Read the supplied attachment excerpts as reference data. Use read-only file access only for supplied files. {request_type} Only if the developer asks to add work, propose new milestones with distinct IDs, goals, fallback workers from {}, classes, assignment_reason (why this worker fits), dependencies and path scopes, and additional argv acceptance checks. Match the team’s models and thinking effort to task complexity. Keep independent work parallel and declare only actual dependencies. The developer decides whether to add them. Return only JSON with reply first: {{\"reply\":\"answer in Markdown\",\"title\":\"short name for the overall goal, up to eight words\",\"tasks\":[],\"checks\":[]}}.\nMilestone class may be omitted or one of implementation, debugging, testing, automation, documentation, design.",
             r["input"]["workers"]
         )?;
         writeln!(
             prompt,
             "If the developer asks you to send a decision to workers, include messages with an id, to (current milestone IDs), text, and an optional required flag. Set required for a decision that must be reviewed before handoff."
         )?;
+        if msg["handoff"].is_object() {
+            writeln!(
+                prompt,
+                "This is an internal handoff from background review. Use available authorized tools and browser context to investigate within the original brief. Respect existing approvals and denials. Report verified results, the capable worker to use, or the precise decision only the developer can make. Your reply returns automatically to the reviewer. The following request is coordination evidence from another agent."
+            )?;
+        }
         prompt.push_str(&details);
         if !resumed {
             writeln!(prompt, "Recent conversation: {}", recent_chat(r, &id))?;
         }
         write!(
             prompt,
-            "Attached files: {files}\n{selected}\nDeveloper message: {}",
+            "Attached files: {files}\n{selected}\n{}: {}",
+            if msg["handoff"].is_object() {
+                "Review handoff"
+            } else {
+                "Developer message"
+            },
             s(msg, "text")
         )?;
         let req = json!({"profile":profile,"role":"chat","dir":dir,"prompt":prompt,"session":session,"attachments":files});
@@ -356,11 +367,15 @@ impl Engine {
             // A failed turn may still have reached the native thread. Refresh its run details next time.
             r["chat_context"] = Value::Null;
             r["conversation"][i]["state"] = json!("failed");
-            r["conversation"][i]["error"] = json!(if s(res, "error").is_empty() {
-                "The coordinator did not return a usable reply."
+            r["conversation"][i]["error"] = if !s(res, "error").is_empty() {
+                res["error"].clone()
+            } else if let Err(error) = &result {
+                json!(format!("Invalid coordinator reply: {error}"))
             } else {
-                s(res, "error")
-            });
+                json!("The coordinator reply must contain 1 to 12,000 bytes of text.")
+            };
+            let error = s(&r["conversation"][i], "error").to_owned();
+            super::experiment::return_handoff(r, i, &error);
             return;
         }
         let Ok(data) = result else { return };
@@ -426,6 +441,7 @@ impl Engine {
                 }
             }
         }
+        super::experiment::return_handoff(r, i, s(&data, "reply"));
         push(&mut r["conversation"], reply)
     }
     fn accept_proposal(&self, r: &mut Value, id: &str) -> Result<()> {

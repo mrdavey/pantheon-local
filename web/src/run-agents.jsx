@@ -213,6 +213,7 @@ export function RunAgents({ run, route, api, openMilestone, openMessages }) {
           </div>
           {selected.child && !selected.child.transcript && <p className="agent-empty">Transcript unavailable.</p>}
           <TurnLog key={`${turn.id}:${selected.child?.id || ""}:${view}`} {...{api, view}}
+            onRead={() => { if (!route.agentTurn) changeRoute({agentTurn:turn.id}, {replace:true}); }}
             unavailable={Boolean(selected.child && !selected.child.transcript)} child={selected.child?.id} path={`/runs/${run.id}/turns/${turn.id}/log`}
             running={turn.state === "running"} />
         </> : <p className="agent-empty">No turns yet.</p>}

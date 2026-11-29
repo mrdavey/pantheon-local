@@ -818,7 +818,18 @@ fn mailbox_required_decisions_are_reviewed_in_order_across_restart() -> Result<(
         engine.mail_prepare(&run, &mut turn, &mut request, false)?;
         assert_eq!(turn["mail_required"], end);
         assert_eq!(strings(&turn["mail_included"]), decisions[start..end]);
-        let result = json!({"text":json!({"status":"committed","commit":commit,"reviewed_decisions":end}).to_string()});
+        let reviewed = if start == 0 {
+            json!(
+                decisions[start..end]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| json!({"id":id,"revision":i+1}))
+                    .collect::<Vec<_>>()
+            )
+        } else {
+            json!(end)
+        };
+        let result = json!({"text":json!({"status":"committed","commit":commit,"reviewed_decisions":reviewed}).to_string()});
         engine.mail_finish(&mut run, &turn, &result);
         engine.accept_worker(&mut run, &turn, &result)?;
         if end == 29 {
@@ -948,8 +959,10 @@ fn turn_only_workers_can_address_peers_and_reply_in_the_same_receipt() -> Result
     engine.worker_messages(
         &mut run,
         &api,
-        &[json!({"id":"contract","to":["milestone:ui"],
-        "kind":"question","text":"What does the UI expect?"})],
+        &[
+            json!({"id":"contract_v1","to":["milestone:ui","milestone:api"],
+        "kind":"question","text":"What does the UI expect?"}),
+        ],
     )?;
     engine.save(&mut run, "question-sent")?;
     let q = engine

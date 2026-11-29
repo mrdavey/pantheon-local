@@ -712,3 +712,12 @@ button.board-card {width:100%;text-align:left;align-items:stretch;gap:.45rem;pad
 
 .experiment-next-heading {display:flex; align-items:center; gap:.6rem; margin-bottom:.45rem;}
 .experiment-next-heading :is(h3,.implementation-help) {margin:0;}
+
+.project-inbox-banner { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.6rem 1rem; }
+.project-inbox-banner > div { display:grid; gap:.2rem; flex:1 1 16rem; min-width:0; overflow-wrap:anywhere; }
+
+@media (min-width: 761px) {
+  .project-inbox-banner + .run-body:has(.coordinator-chat .chat-panel) > .run-tabs {
+    padding-inline-end:var(--chat-dock-width);
+  }
+}

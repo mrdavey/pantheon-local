@@ -222,6 +222,29 @@ impl Engine {
                 Some("antigravity" | "hermes")
             ) && res["session"].is_string()
             {
+                let name = s(&turn, "agent");
+                let mut notices = Vec::new();
+                for field in ["model", "effort"] {
+                    let adjustment = &res["settings_adjustment"][field];
+                    if let Some(to) = adjustment["to"].as_str()
+                        && adjustment["from"] == s(&r["profiles"][name], field)
+                        && let Some(note) =
+                            pool::correct_settings(&mut r["profiles"][name], name, field, to)
+                    {
+                        notices.push(note);
+                    }
+                }
+                if !notices.is_empty() {
+                    adapter::models::discover(
+                        r["profiles"].as_object_mut().context("invalid profiles")?,
+                        &self.dir,
+                    );
+                    pool::record_corrections(
+                        r,
+                        "Model settings changed in the active session",
+                        &notices,
+                    );
+                }
                 r["turns"][i]["acp_session"] = res["session"].clone();
                 r["turns"][i]["acp_usage"] = res["acp_usage"].clone();
             }
@@ -272,6 +295,7 @@ impl Engine {
                                                 "worker",
                                                 "class",
                                                 "eligible_workers",
+                                                "assignment_reason",
                                                 "goal",
                                                 "paths",
                                                 "consult",
@@ -399,9 +423,15 @@ impl Engine {
                 .iter()
                 .position(|m| m["state"] == "queued")
         {
+            let origin = &r["conversation"][i]["handoff"];
+            if origin.is_object() && !experiment::current_handoff(r, origin) {
+                r["conversation"][i]["state"] = json!("superseded");
+                return self.save(r, "coordinator-handoff-superseded");
+            }
             if budget(r) {
                 r["conversation"][i]["state"] = json!("failed");
                 r["conversation"][i]["error"] = json!("The run reached its token target.");
+                experiment::return_handoff(r, i, "The coordinator chat reached the token target.");
                 return self.save(r, "conversation-paused");
             }
             return self.chat(r, i);
@@ -458,7 +488,7 @@ impl Engine {
             Phase::Review => self.maybe_land(r),
             Phase::Evaluating => {
                 if !control {
-                    self.promote_worker_questions(r)?;
+                    self.review_waiting_questions(r)?;
                 }
                 self.candidate_step(r)
             }
@@ -485,7 +515,7 @@ impl Engine {
             Phase::Repairing if !control => self.repair(r),
             Phase::Working => {
                 if !control {
-                    self.promote_worker_questions(r)?;
+                    self.review_waiting_questions(r)?;
                 }
                 for i in ready_workers(r) {
                     if let Err(error) = self.worker(r, i) {
@@ -547,7 +577,7 @@ impl Engine {
         self.save(r, "observer-error")
     }
 
-    fn promote_worker_questions(&self, r: &mut Value) -> Result<()> {
+    fn review_waiting_questions(&self, r: &mut Value) -> Result<()> {
         if s(r, "project").is_empty() {
             return Ok(());
         }
@@ -561,18 +591,22 @@ impl Engine {
                 && !a(&r["observations"])
                     .iter()
                     .any(|o| o["kind"] == "worker-question" && o["ref"] == id)
+                && !a(&r["conversation"]).iter().any(|m| {
+                    m["handoff"]["ref"] == id && matches!(s(m, "state"), "queued" | "running")
+                })
+                && s(r, "observer_error").is_empty()
                 && !a(&r["inbox"])
                     .iter()
                     .any(|q| q["state"] == "open" && a(&q["tasks"]).contains(&t["id"]))
             {
-                additions.push(json!({"id":uid(),"text":t["question"],"source":"worker","mail_question":t["mail_question"],"tasks":[id],"blocking":true,"revision":1,"state":"open"}))
+                additions.push((id.to_owned(), s(t, "question").to_owned()));
             }
         }
         if !additions.is_empty() {
-            for q in additions {
-                push(&mut r["inbox"], q)
+            for (id, question) in additions {
+                observe(r, "worker-question", &id, &question);
             }
-            self.save(r, "worker-needs-answer")?;
+            self.save(r, "worker-question-review")?;
         }
         Ok(())
     }

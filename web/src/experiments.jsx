@@ -15,7 +15,7 @@ import { ImplementationLink, ImplementationDetails, ExperimentHelp, implementati
 import { Fields } from "./evidence.jsx";
 import { Markdown } from "./markdown.jsx";
 import { Dialog } from "./dialog.jsx";
-import { runTitle, blockedTasks, canRetryMilestone, retryTokens } from "./run-summary.js";
+import { runTitle, activeInboxItem, inboxItems, canRetryMilestone, retryTokens } from "./run-summary.js";
 import React, { useEffect, useState } from "react";
 import { RecipeEditor, branchName } from "./review.jsx";
 
@@ -25,18 +25,16 @@ const when = (value) => new Date(value).toLocaleString();
 const rounds = (run) => [...new Set([run.round || 1, ...(run.candidates || []).map((c) => c.round || 1)])].sort((a, b) => a - b);
 
 export function Inbox({ runs, act, open, busy }) {
-  const history = useRoute().history === "open";
+  const route = useRoute();
+  const history = route.history === "open";
   const setHistory = open => changeRoute({history:open ? "open" : null});
-  const items = runs.flatMap(run => [
-    ...(run.inbox || []).map(issue => ({ run, issue, type: "question" })),
-    ...blockedTasks(run).map(issue => ({ run, issue, type: "milestone" })),
-  ]);
-  const archived = ({ issue, type }) => issue.inbox_dismissed || (type === "question" && issue.state !== "open");
-  const active = items.filter(item => !archived(item));
-  const past = items.filter(archived);
+  const items = runs.filter(run => !route.project || (run.project || run.id) === route.project).flatMap(inboxItems);
+  const active = items.filter(activeInboxItem);
+  const past = items.filter(item => !activeInboxItem(item));
   const card = ({ run, issue, type }) => <InboxItem key={run.id + type + issue.id} {...{ run, issue, type, act, open, busy }} />;
   return <section className="panel">
     <h1 tabIndex={-1}>Needs you</h1>
+    {route.project && <Button variant="outline" onClick={() => changeRoute({project:null})}>Show all projects</Button>}
     {active.length ? active.map(card) : <p>No open questions or blockers in your inbox.</p>}
     {past.length > 0 && <><Button variant="outline" aria-expanded={history} onClick={() => setHistory(!history)}>{history ? "Hide history" : "Show history"}</Button>
       {history && <section aria-label="Inbox history">{past.map(card)}</section>}</>}

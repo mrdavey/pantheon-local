@@ -42,6 +42,21 @@ export function blockedTasks(run) {
   return [];
 }
 
+export function inboxItems(run) {
+  const questions = run.inbox || [];
+  // An active coordinator owns each worker failure until its review needs help.
+  const blocked = blockedTasks(run).filter(task => !run.project || run.observer_error || !task.failure_observation)
+    .filter(task => !questions.some(q => q.state === "open" && q.tasks?.includes(task.id)));
+  return [
+    ...questions.map(issue => ({run, issue, type:"question"})),
+    ...blocked.map(issue => ({run, issue, type:"milestone"})),
+  ];
+}
+
+export function activeInboxItem({issue, type}) {
+  return !issue.inbox_dismissed && (type !== "question" || issue.state === "open");
+}
+
 export function overTokenTarget(run) {
   return run.state === "budget" || ((run.input?.token_target || 0) > 0 && (run.tokens || 0) >= run.input.token_target);
 }

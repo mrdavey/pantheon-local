@@ -262,13 +262,14 @@ mod tests {
         assert_eq!(a(&r["tasks"]).len(), 1);
         assert_eq!(a(&r["observations"]).len(), 1);
         let latest = r["tasks"][0]["failure_observation"].clone();
+        let turn = json!({"task":latest});
+        let no_action = json!({"text":"{\"actions\":[]}"});
+        experiment::finish_observation(&mut r, &turn, &no_action)?;
+        assert_eq!(r["conversation"][0]["handoff"]["id"], latest);
+        experiment::return_handoff(&mut r, 0, "The developer must grant access.");
         assert!(
-            experiment::finish_observation(
-                &mut r,
-                &json!({"task":latest}),
-                &json!({"text":"{\"actions\":[]}"})
-            )
-            .is_err()
+            experiment::finish_observation(&mut r, &turn, &json!({"text":"{\"actions\":[]}"}))
+                .is_err()
         );
         Ok(())
     }

@@ -262,6 +262,7 @@ impl Engine {
                 "\nResolve the merge in progress. Preserve both requirements and commit the merge.";
         }
         if num(&t["handoff_retries"]) > 0 {
+            prompt += &format!("\nPrevious receipt error: {}.", s(&t, "receipt_error"));
             prompt += "\nContinue from your current checkout and session. Your last turn ended without a readable milestone receipt. Collect any pending review, check the existing changes, and return the worker JSON above. If finished, report the existing commit or the reviewed files. If you need help, use question or blocked.";
         }
         if awaiting_consultation(&t) {
@@ -448,6 +449,7 @@ impl Engine {
                             err.context("worker did not return a readable milestone receipt")
                         );
                     }
+                    task["receipt_error"] = json!(err.to_string());
                     task["handoff_retries"] = json!(retries + 1);
                     task["state"] = json!("pending");
                     task["finding"] = json!("Waiting for the worker to finish its handoff.");
@@ -456,6 +458,7 @@ impl Engine {
             };
             if let Some(fields) = r["tasks"][i].as_object_mut() {
                 fields.remove("handoff_retries");
+                fields.remove("receipt_error");
             }
             let message = s(&outcome, "message");
             r["tasks"][i]["finding"] = json!(message);
@@ -517,6 +520,15 @@ impl Engine {
                     r["tasks"][i]["state"] = json!("question");
                     r["tasks"][i]["question"] = json!(message);
                     observe(r, "worker-question", id, message);
+                }
+                "finding"
+                    if !message.is_empty()
+                        && (outcome["recipient"] == "coordinator"
+                            || (s(&outcome, "recipient").is_empty()
+                                && !a(&outcome["messages"]).is_empty())) =>
+                {
+                    observe(r, "worker-finding", id, message);
+                    r["tasks"][i]["state"] = json!("pending");
                 }
                 "finding" => {
                     let j = index(&r["tasks"], s(&outcome, "recipient"))?;

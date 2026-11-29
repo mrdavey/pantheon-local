@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ChevronUp } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ChevronUp, Network, List } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { NativeSelect, NativeSelectOption } from "./components/ui/native-select";
 import { Disclosure } from "./disclosure";
@@ -82,6 +82,7 @@ function Message({ item, run, focused, inThread = false, replaceThread = false, 
   const extra = recipients.length - visibleRecipients.length;
   const author = identityName(item.sender);
   const task = run.tasks?.find(value => value.id === item.sender?.milestone);
+  const worker = item.sender?.worker || (!item.sender?.parent && task?.worker);
   const parentId = item.sender?.parent?.replace(/^milestone:/, "");
   const parent = run.tasks?.find(value => value.id === parentId);
   const assignment = [
@@ -95,14 +96,15 @@ function Message({ item, run, focused, inThread = false, replaceThread = false, 
     tabIndex={focused ? -1 : undefined} ref={focused ? detailRef : undefined}>
     <header className="mail-author">
       <span>
-        <strong>{author}</strong>
+        <strong>{worker || author}</strong>
+        {worker && author !== worker && <small>{author}</small>}
         {assignment.length > 0 && <small>{assignment.join(" · ")}</small>}
       </span>
       <Time at={item.at} />
     </header>
     <div className="mail-to">
       <span className="mail-to-label">To</span> {visibleRecipients.length
-        ? visibleRecipients.map(({ identity }) => identityName(identity)).join(", ")
+        ? visibleRecipients.map(({ identity }) => identity.worker || identityName(identity)).join(", ")
         : "Recipient unavailable"}
       {!!extra && <Button className="mail-more-recipients" type="button" variant="ghost" size="sm"
         aria-label={`Show ${extra} more recipients`} aria-controls={deliveryId} aria-expanded={showRecipients} onClick={() => setShowRecipients(true)}>+{extra}</Button>}
@@ -321,6 +323,29 @@ function Timeline({ path, mailbox, api, revision, connected, run, route, onOpen 
   </div>;
 }
 
+function ConnectionMap({ api, run, connected, onOpen }) {
+  const [edges, setEdges] = useState(null);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    api(`/runs/${encodeURIComponent(run.id)}/message-connections`, undefined, request.signal)
+      .then(result => { if (!request.signal.aborted) { setEdges(result); setError(""); } })
+      .catch(problem => { if (!request.signal.aborted) setError(problem.message); });
+    return () => request.abort();
+  }, [api, run.id, run.mail_revision, connected, retry]);
+  return <section aria-label="Message map" className="mail-map">
+    {error && <p role="alert">{error} <Button variant="outline" onClick={() => setRetry(n => n+1)}>Try again</Button></p>}
+    {!edges && !error && <Loading>Loading connections…</Loading>}
+    {edges?.length === 0 && <p>No agent messages yet.</p>}
+    {[...(edges || [])].sort((a,b) => b.count-a.count).map(({sender,recipient,sender_name:from,recipient_name:to,count,latest}) =>
+      <RouteLink key={JSON.stringify([sender,recipient])} className="mail-edge" values={{message:latest}} onNavigate={onOpen}
+        aria-label={`${from} to ${to}, ${count} ${count === 1 ? "message" : "messages"}. Open latest exchange`}>
+        <span>{from}</span><span className="mail-edge-line"><b>{count}</b><ArrowRight aria-hidden="true" /></span><span>{to}</span>
+      </RouteLink>)}
+  </section>;
+}
+
 function Thread({ api, run, mailbox, revision, connected, selected, close, onOpen }) {
   const path = `${mailbox}/${encodeURIComponent(selected)}/thread`;
   const history = useMessageHistory({ api, path, mailbox, revision, connected, selected });
@@ -380,7 +405,11 @@ export default function AgentMessages({ run, route, api, connected }) {
   return <section className="run-messages" aria-label="Agent messages" data-thread={!!route.message}>
     <div className="mail-main">
       <h2 ref={heading} tabIndex={-1}>Agent messages</h2>
-      <Timeline key={path} {...{ path, mailbox, api, revision, connected, run, route }} onOpen={rememberTrigger} />
+      <div className="mail-layout" role="group" aria-label="Message view">
+        <Button size="sm" variant="outline" aria-pressed={route.mailView !== "map"} onClick={() => changeRoute({mailView:null,message:null})}><List/>Timeline</Button>
+        <Button size="sm" variant="outline" aria-pressed={route.mailView === "map"} onClick={() => changeRoute({mailView:"map",message:null})}><Network/>Map</Button>
+      </div>
+      {route.mailView === "map" ? <ConnectionMap {...{api,run,connected}} onOpen={rememberTrigger}/> : <Timeline key={path} {...{ path, mailbox, api, revision, connected, run, route }} onOpen={rememberTrigger} />}
     </div>
     {!!route.message && <Thread key={route.message} {...{ mailbox, api, revision, connected, run }} selected={route.message}
       close={() => focusReturn.current ? window.history.back() : changeRoute({message:null}, {replace:true})} onOpen={rememberTrigger} />}

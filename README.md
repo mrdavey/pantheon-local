@@ -46,7 +46,7 @@ Describe the change and choose the Git project that should receive it.
 
 ### 2. Configure the worker pool
 
-Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’s harness, model, and thinking effort. In this example, the two Codex workers use different models. Select **Settings** beside a worker to change just that agent. Choose **Done**, then **Start run**.
+Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’s harness, model, and thinking effort. In this example, the two Codex workers use different models. Select **Settings** beside a worker to change just that agent. Choose **Done**, then **Start run**. Native agents get run-specific names such as `codex-scout`. Before planning, Pantheon checks the team and reports any model or effort corrections in coordinator chat.
 
 ![Team dialog with Hermes coordinating two Codex workers, each with its own model, thinking effort, and Settings button](docs/screenshots/worker-pool.png)
 
@@ -54,13 +54,13 @@ Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’
 
 Open **Coordinator chat** and type a question or request. Here, asking “Add a timing milestone” produces a proposal to measure the export after it’s ready. Review the milestone, then select **Add to run** to accept it and add its check to the suite.
 
-Open **Agent messages** to follow the team’s exchanges and see who received each message. [Agent messaging guide](docs/architecture.md#agent-messages)
+Open **Agent messages** to follow the team’s exchanges and see who received each message. Select **Map** to see directed message counts across the run. Select a connection to open its latest exchange. In **Agents → Output**, open or highlight a message to keep your place. **Show newer output** returns to the latest page. [Agent messaging guide](docs/architecture.md#agent-messages)
 
 ![Coordinator chat showing the timing request, the proposed milestone assigned to the writer, its dependency on the quote export, and the Add to run button](docs/screenshots/coordinator-chat.png)
 
 ### 4. Follow the work in Milestones → Map
 
-Two workers can write the export and its documentation in parallel. The line from **Write the open quotes export** to **Record export timing** shows which task must finish first. Select a milestone to inspect its activity or a worker name to highlight their assignments.
+Two workers can write the export and its documentation in parallel. The line from **Write the open quotes export** to **Record export timing** shows which task must finish first. Select a milestone to read the coordinator’s assignment explanation and inspect its activity or a worker name to highlight their assignments.
 
 ![Milestone map with an independent documentation task and a timing task connected to the export it depends on](docs/screenshots/milestone-map.png)
 

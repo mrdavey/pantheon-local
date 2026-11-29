@@ -278,8 +278,27 @@ pub fn discover(profiles: &mut Map<String, Value>, state: &Path) {
     }
 }
 
+fn codex_catalog(profile: &Value, state: &Path) -> Option<Value> {
+    super::inspect_limited(
+        profile,
+        &["debug", "models"],
+        10,
+        false,
+        Some(state),
+        8 * 1024 * 1024,
+    )
+    .ok()
+    .filter(|(ok, _)| *ok)
+    .and_then(|(_, out)| serde_json::from_str::<Value>(&out).ok())
+    .filter(|reply| {
+        reply["models"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    })
+}
+
 /// Fetch only model IDs. Native catalogs may also contain prompts and account metadata.
-pub fn catalog(profile: &Value, state: &Path) -> Vec<String> {
+pub fn catalog(profile: &Value, state: &Path) -> anyhow::Result<Vec<String>> {
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut ids = std::collections::BTreeSet::new();
     let mut add = |value: &str| {
@@ -289,19 +308,7 @@ pub fn catalog(profile: &Value, state: &Path) -> Vec<String> {
     };
     match profile["kind"].as_str() {
         Some("codex") => {
-            let models = super::inspect_limited(
-                profile,
-                &["debug", "models"],
-                10,
-                false,
-                Some(state),
-                8 * 1024 * 1024,
-            )
-            .ok()
-            .filter(|(ok, _)| *ok)
-            .and_then(|(_, out)| serde_json::from_str::<Value>(&out).ok())
-            .filter(|reply| reply["models"].is_array())
-            .unwrap_or_else(|| {
+            let models = codex_catalog(profile, state).unwrap_or_else(|| {
                 read(&directory("CODEX_HOME", home.join(".codex")).join("models_cache.json"))
             });
             for entry in models["models"].as_array().into_iter().flatten() {
@@ -312,32 +319,19 @@ pub fn catalog(profile: &Value, state: &Path) -> Vec<String> {
                 }
             }
         }
-        Some("antigravity") => {
-            if let Ok((true, out)) = super::inspect(profile, &["models"], 10, false, Some(state)) {
-                for line in out.lines() {
-                    if let Some((id, _)) = line.split_once('\t') {
-                        add(id);
-                    }
-                }
-            }
-        }
-        Some("hermes") => {
-            if let Some(root) = profile_dir(&super::hermes::root(&home), profile) {
-                let cfg = read(&root.join("config.yaml"));
-                let cache = read(&root.join("provider_models_cache.json"));
-                let provider = setting(&cfg["model"]["provider"]);
-                for (key, entry) in cache.as_object().into_iter().flatten() {
-                    if provider.is_none_or(|p| p == "auto" || p == key) {
-                        for model in entry["models"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(setting)
-                        {
-                            add(model);
-                        }
-                    }
-                }
+        Some("antigravity" | "hermes") => {
+            let dir = tempfile::tempdir()?;
+            let mut profile = profile.clone();
+            profile["model"] = Value::Null;
+            profile["effort"] = Value::Null;
+            let result = super::acp::probe_settings(&profile, state, &dir.path().canonicalize()?)?;
+            for model in result["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(setting)
+            {
+                add(model);
             }
         }
         Some("claude") => {
@@ -367,13 +361,46 @@ pub fn catalog(profile: &Value, state: &Path) -> Vec<String> {
                 }
             }
         }
-        _ => return vec![],
+        _ => return Ok(vec![]),
     }
-    for id in [&profile["model"], &profile["detected"]["model"]]
-        .into_iter()
-        .filter_map(setting)
+    Ok(ids.into_iter().collect())
+}
+
+/// Check what the selected harness can establish without a paid inference turn.
+pub fn qualify(profile: &Value, state: &Path) -> anyhow::Result<Value> {
+    let mut settings = serde_json::json!({"model":super::field(profile,"model"),"effort":super::field(profile,"effort")});
+    match profile["kind"].as_str() {
+        Some("hermes" | "antigravity") => {
+            let cwd = tempfile::tempdir()?;
+            return super::acp::probe_settings(profile, state, &cwd.path().canonicalize()?);
+        }
+        Some("codex" | "claude") => {
+            anyhow::ensure!(
+                super::availability(profile, Some(state))["state"] != "sign-in",
+                "sign in to the harness before starting work"
+            );
+        }
+        _ => return Ok(settings),
+    }
+    if profile["kind"] == "codex"
+        && let Some(id) = setting(&profile["model"])
+        && let Some(catalog) = codex_catalog(profile, state)
     {
-        add(id);
+        if let Some(entry) = catalog["models"]
+            .as_array()
+            .and_then(|models| models.iter().find(|m| m["slug"] == id))
+        {
+            if let Some(effort) = setting(&profile["effort"])
+                && let Some(levels) = entry["supported_reasoning_levels"].as_array()
+                && !levels.is_empty()
+                && !levels.iter().any(|l| l["effort"] == effort)
+            {
+                settings["effort"] = json!("");
+            }
+        } else {
+            settings["model"] = json!("");
+            settings["effort"] = json!("");
+        }
     }
-    ids.into_iter().collect()
+    Ok(settings)
 }

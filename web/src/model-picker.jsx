@@ -14,6 +14,8 @@ export function ModelPicker({ api, name, value, disabled, onChange }) {
   const [active, setActive] = useState(-1);
   useEffect(() => {
     const request = new AbortController();
+    setModels(null);
+    setFailed(false);
     api("/setup/models?profile=" + encodeURIComponent(name), undefined, request.signal)
       .then(list => { if (!request.signal.aborted) setModels(list); })
       .catch(() => { if (!request.signal.aborted) setFailed(true); });

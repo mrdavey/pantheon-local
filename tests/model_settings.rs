@@ -56,7 +56,7 @@ fn reads_local_model_defaults_without_pinning_them_or_returning_private_config()
         "suite":"Test bench","source":"https://example.invalid/demo","date":chrono::Utc::now().date_naive(),"class":"terminal","score":95}]}).to_string())?;
     assert_eq!(
         svc.get("/setup/models?profile=codex")?,
-        json!(["catalog-only", "demo-1.5"])
+        json!(["catalog-only"])
     );
     assert_eq!(
         svc.get("/setup/models?profile=cached")?,
@@ -64,7 +64,12 @@ fn reads_local_model_defaults_without_pinning_them_or_returning_private_config()
     );
     assert_eq!(
         svc.get("/setup/models?profile=agy")?,
-        json!(["fixture-fast"])
+        json!([
+            "fixture-fast",
+            "local-model-two",
+            "local/model-two",
+            "other/fast"
+        ])
     );
     assert!(
         svc.get("/setup/models?profile=claude")?
@@ -72,6 +77,23 @@ fn reads_local_model_defaults_without_pinning_them_or_returning_private_config()
             .unwrap()
             .contains(&json!("claude-sonnet-test"))
     );
+    let project = common::repo(&dir.path().join("project"))?;
+    let run = svc.post("/runs", &json!({"path":project,"prompt":"Check model preferences","coordinator":"custom",
+        "worker_pool":[{"profile":"agy","model":"fixture-fast-high"},{"profile":"agy","model":"missing"},
+        {"profile":"codex","model":"stale"}],"delivery":"review"}))?;
+    let workers = run["input"]["workers"].as_array().unwrap();
+    let slot = |i: usize| &run["profiles"][workers[i].as_str().unwrap()];
+    assert_eq!(slot(0)["model"], "fixture-fast");
+    assert_eq!(slot(0)["effort"], "high");
+    assert_eq!(slot(1)["model"], "");
+    assert_eq!(slot(2)["model"], "");
+    assert!(
+        run["conversation"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fixture-fast-high")
+    );
+    assert_eq!(run["tasks"], json!([]));
     let setup = svc.get("/setup")?;
     assert!(!setup.to_string().contains("private-test-sentinel"));
     let models = &setup["profiles"];

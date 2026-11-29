@@ -242,7 +242,7 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
         {messages.length === 0 && <p className="chat-empty">Ask about this run or request another milestone.</p>}
         {messages.map((message) => <article className={`chat-message${message.role === "user" ? " from-user" : ""}`} key={message.id}
           ref={message.id === focusedReply ? reply : undefined} tabIndex={message.id === focusedReply ? -1 : undefined}>
-          <strong className="chat-author">{message.role === "user" ? "You" : "Coordinator"}</strong>
+          <strong className="chat-author">{message.role === "user" ? "You" : message.role === "reviewer" ? "Coordinator review" : "Coordinator"}</strong>
           {message.context && <small className="chat-context">{referenceLabel(run, message.context)}</small>}
           <Markdown>{message.text}</Markdown>
           {!!message.attachments?.length && <ul aria-label="Attached files">{message.attachments.map(f=><li key={f.path}>{f.name}</li>)}</ul>}

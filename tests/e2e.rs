@@ -90,6 +90,12 @@ fn team_coordinates_product_decisions_and_peer_handoffs() -> Result<()> {
     })?;
     svc.restart(false)?;
     let saved = svc.get(&url)?;
+    let handoff = rows(&saved["conversation"])
+        .iter()
+        .find(|message| message["role"] == "reviewer" && message["handoff"]["ref"] == "team-view")
+        .context("automatic coordinator handoff")?;
+    assert_eq!(handoff["state"], "answered");
+    assert_eq!(question["source"], handoff["handoff"]["id"]);
     let format = item(&saved["tasks"], "id", &json!("team-format"))?;
     assert_eq!(format["state"], "committed");
     assert!(rows(&format["notes"]).contains(&json!("Worker asked: Which date contract should the exporter use?\n\nCoordinator answered: ISO dates")));

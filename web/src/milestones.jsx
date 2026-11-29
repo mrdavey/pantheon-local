@@ -90,6 +90,7 @@ function AssignmentFacts({ run, task, api, act, busy, openMilestone }) {
         <MilestoneTime {...{ run, task, api }} />
         <dl>
           <div><dt>Worker</dt><dd>{task.worker}</dd></div>
+          {task.assignment_reason && <div><dt>Why {task.planned_worker || task.worker}</dt><dd>{task.assignment_reason}</dd></div>}
           {task.paths?.length > 0 && <div><dt>Scope</dt><dd>{task.paths.join(", ")}</dd></div>}
           {task.assigned_at && (
             <div>

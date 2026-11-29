@@ -67,6 +67,7 @@ fn identity(r: &Value, address: &str) -> Result<Identity> {
             id: address.into(),
             name: format!("Coordinator ({})", s(&r["input"], "coordinator")),
             milestone: None,
+            worker: None,
             parent: None,
         });
     }
@@ -79,6 +80,7 @@ fn identity(r: &Value, address: &str) -> Result<Identity> {
         id: address.into(),
         name: if title.is_empty() { id.into() } else { title },
         milestone: Some(id.into()),
+        worker: task["worker"].as_str().map(str::to_owned),
         parent: task["parent"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -278,7 +280,18 @@ pub(super) fn review_handoff(task: &mut Value, turn: &Value, outcome: &Value) ->
     let required = num(&task["mail_required"]);
     let mut reviewed = num(&task["mail_reviewed"]);
     let offered = num(&turn["mail_required"]);
-    if offered > reviewed && num(&outcome["reviewed_decisions"]) == offered {
+    let receipt = &outcome["reviewed_decisions"];
+    let listed = |revision: i64| {
+        receipt.as_array().is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry["revision"] == revision
+                    && task["mail_decisions"].get((revision - 1) as usize) == Some(&entry["id"])
+            })
+        })
+    };
+    if offered > reviewed
+        && (receipt.as_i64() == Some(offered) || (reviewed + 1..=offered).all(listed))
+    {
         let included = a(&turn["mail_included"]);
         reviewed += a(&task["mail_decisions"])
             .iter()
@@ -358,7 +371,10 @@ impl Engine {
             let key = s(item, "id");
             let body = s(item, "text").trim();
             ensure!(
-                valid_id(key) && ids.insert(key) && !body.is_empty() && body.len() <= 6000,
+                valid_id(&key.replace('_', "-"))
+                    && ids.insert(key)
+                    && !body.is_empty()
+                    && body.len() <= 6000,
                 "invalid worker message"
             );
             let round = num(&r["round"]);
@@ -387,11 +403,25 @@ impl Engine {
             let mut recipients = Vec::new();
             for to in targets {
                 let recipient = identity(r, &to)?;
-                ensure!(
-                    seen.insert(to) && may_address(r, &sender, &recipient),
-                    "recipient is outside this assignment's audience"
-                );
+                if !seen.insert(to) {
+                    continue;
+                }
+                if !may_address(r, &sender, &recipient) {
+                    observe(
+                        r,
+                        "mail-undelivered",
+                        s(turn, "task"),
+                        &format!(
+                            "Message {key} could not reach {} because the recipient is no longer in this assignment's audience.",
+                            recipient.id
+                        ),
+                    );
+                    continue;
+                }
                 recipients.push(direct(recipient));
+            }
+            if recipients.is_empty() {
+                continue;
             }
             messages.push(Outgoing {
                 key: format!("worker:{}:{key}", s(turn, "id")),
@@ -490,7 +520,7 @@ impl Engine {
         );
         if worker.is_some_and(|task| required > num(&task["mail_reviewed"])) {
             mail.push_str(&format!(
-                " Review the required decisions against your checkout and return reviewed_decisions with revision {required} on handoff."
+                " Review the required decisions against your checkout and include the integer field \"reviewed_decisions\":{required} in the same JSON receipt, even if the commit already exists."
             ));
         }
         let prompt = s(request, "prompt");
@@ -664,6 +694,7 @@ fn child_recipient(id: String, name: String, parent: Identity) -> Recipient {
             id,
             name,
             milestone: parent.milestone.clone(),
+            worker: None,
             parent: Some(parent.id.clone()),
         },
         relay: Some(parent),
