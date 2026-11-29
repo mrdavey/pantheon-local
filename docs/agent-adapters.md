@@ -23,6 +23,16 @@ To report native subagents in **Agents**, give each child a stable ID within the
 
 Use `reasoning_tokens` only when the harness reports a cumulative count for the current turn. A child may report a result without streaming its transcript.
 
+## Agent mail
+
+Worker questions, findings and coordinator replies are recorded with sender and recipient. Pantheon includes queued mail in an eligible turn's prompt. Any mail-enabled role can include `read_ids` for messages it explicitly read. A worker can also include `messages` for addressed exchanges at handoff. A message entry has an `id`, `text` and either `to` with recipient addresses or `reply_to` with the original message ID. A worker reporting completion after a required decision also returns the `reviewed_decisions` revision from its prompt. If more decisions are pending, Pantheon resumes the same checkout with the next batch.
+
+Live messaging is enabled by default for Codex CLI 0.172.0 and later stable versions. A fresh Codex thread registers mailbox tools through App Server. A resumed thread uses live tools when a previous supervised turn registered them. Older threads receive messages at turn boundaries. Set `SWARM_CODEX_LIVE_MAIL=0` when starting the daemon to use turn-boundary delivery. An explicit `SWARM_CODEX_LIVE_MAIL=1` enables live messaging for testing a CLI outside the default version range.
+
+The tools can send, reply, check pending messages, and acknowledge exact message IDs. A worker waiting on an essential reply registers the wait and ends with `{"status":"waiting","message":"what is missing"}`. The scheduler resumes it in the same checkout. Native child messages may be routed through the parent, whose receipt is recorded separately. [Native test commands](../CONTRIBUTING.md)
+
+Run `cargo test --locked --test native native_mailbox -- --ignored --nocapture` to qualify live messaging in a disposable project with a signed-in Codex CLI.
+
 For a built-in adapter, wire the harness into [profile validation and process dispatch](../src/adapter.rs), [model discovery](../src/adapter/models.rs), the compatibility checks, and [Agent setup](../web/src/setup.jsx). Add its installation and account instructions, supported platforms, and an [example profile](../examples/profiles.json). Update the CI target dependencies when the integration introduces new build or test inputs. Run the [contributor checks](../CONTRIBUTING.md).
 
 ## Request an integration

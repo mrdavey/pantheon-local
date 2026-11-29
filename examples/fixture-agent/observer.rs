@@ -12,6 +12,8 @@ pub(super) fn respond(prompt: &str, ctx: &Value) -> Result<Value> {
         let id = text(event, "id")?;
         let reference = &event["ref"];
         match text(event,"kind")?{
+            "agent-mail" if reference=="live-mail" && prompt.contains("Qualify live agent messaging") =>
+                actions.push(json!({"id":"answer-live-mail","kind":"reply_to_message","ref":id,"text":"saffron tram confirmation"})),
             "worker-blocked" if reference=="retry-work" && event["text"]=="cache missing" =>
                 actions.push(json!({"id":"fix-cache","kind":"retry_milestone","ref":reference,"text":"Rebuild the cache"})),
             "worker-blocked" if reference=="bad-base" => {

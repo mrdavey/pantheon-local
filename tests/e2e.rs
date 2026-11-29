@@ -131,7 +131,34 @@ fn team_coordinates_product_decisions_and_peer_handoffs() -> Result<()> {
         ensure!(checkout.is_dir() && checkout.parent() == Some(folder));
     }
     let candidate = passing(&ready)?;
-    svc.post(&url, &json!({"kind":"land","candidate":candidate["id"]}))?;
+    let history = svc.get(&format!("{url}/messages"))?;
+    let messages = rows(&history["messages"]);
+    let asked = messages
+        .iter()
+        .find(|message| {
+            message["kind"] == "question" && message["sender"]["id"] == "milestone:team-format"
+        })
+        .context("worker mailbox question")?;
+    let reply = item(&history["messages"], "reply_to", &asked["id"])?;
+    assert_eq!(reply["sender"]["id"], "coordinator");
+    assert_eq!(
+        reply["recipients"][0]["identity"]["id"],
+        "milestone:team-format"
+    );
+    assert_eq!(reply["recipients"][0]["state"], "included");
+    assert!(messages.iter().any(|message| {
+        message["sender"]["id"] == "coordinator"
+            && message["recipients"][0]["identity"]["id"] == "milestone:team-check"
+            && message["recipients"][0]["state"] == "included"
+    }));
+    assert_eq!(svc.get(&format!("{url}/messages"))?, history);
+    let landed = svc.post(&url, &json!({"kind":"land","candidate":candidate["id"]}))?;
+    assert!(
+        landed["worker_folder"].is_null(),
+        "{}",
+        landed["worker_cleanup_error"]
+    );
+    assert!(!folder.exists());
     assert_eq!(git(&project, &["rev-parse", "HEAD"])?, candidate["commit"]);
     Ok(())
 }
@@ -441,5 +468,23 @@ fn coordinator_recovers_blocked_workers_without_operator_input() -> Result<()> {
     assert_eq!(activity.iter().filter(|r| r["role"] == "worker").count(), 2);
     assert!(activity.iter().any(|r| r["role"] == "observe"));
     assert!(activity.iter().any(|r| r["role"] == "eval"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "runs against the extracted release archive"]
+fn packaged_guides_resolve_local_and_source_links() -> Result<()> {
+    let guide = fs::read_to_string("docs/agent-adapters.md")?;
+    let source_link = format!(
+        "](https://github.com/mrdavey/pantheon-local/blob/v{}/src/adapter.rs)",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(guide.contains(&source_link));
+    assert!(guide.contains("](../examples/profiles.json)"));
+    assert!(Path::new("examples/profiles.json").is_file());
+    let start = fs::read_to_string("START-HERE.md")?;
+    assert!(start.contains("](README.md#build-from-source)"));
+    assert!(start.contains("](docs/model-routing.md)"));
+    assert!(Path::new("docs/model-routing.md").is_file());
     Ok(())
 }

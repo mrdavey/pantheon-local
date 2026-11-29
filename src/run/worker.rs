@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::mail::Kind;
 fn render(template: &str, fields: &[(&str, String)]) -> String {
     let mut out = String::new();
     let mut rest = template;
@@ -50,32 +51,31 @@ impl Engine {
         let dir = self.integration(r);
         let base = work_base(r);
         let subdir = s(&r["repo"], "Subdir");
-        let files = project::files(&dir, base)
-            .unwrap_or_default()
-            .chars()
-            .take(12000)
-            .collect();
+        let files = project::planning_files(&dir, base, subdir)?;
+        let selected = Path::new(if subdir == "." { "" } else { subdir });
+        let ancestors: Vec<_> = selected.ancestors().collect();
+        let names = ancestors
+            .into_iter()
+            .rev()
+            .map(|path| path.join("AGENTS.md"))
+            .chain(
+                [
+                    "README.md",
+                    "package.json",
+                    "Makefile",
+                    "Cargo.toml",
+                    "go.mod",
+                    "pyproject.toml",
+                    ".swarm.json",
+                ]
+                .into_iter()
+                .map(|name| selected.join(name)),
+            );
         let mut guidance = String::new();
-        for name in [
-            "AGENTS.md",
-            "README.md",
-            "package.json",
-            "Makefile",
-            "Cargo.toml",
-            "go.mod",
-            "pyproject.toml",
-            ".swarm.json",
-        ] {
-            let path = if subdir == "." {
-                name.to_owned()
-            } else {
-                format!("{subdir}/{name}")
-            };
-            if let Ok(text) = project::read_blob(&dir, base, &path) {
-                guidance += &format!(
-                    "\n[{path}]\n{}\n",
-                    text.chars().take(2000).collect::<String>()
-                );
+        for path in names {
+            let relative = path.to_string_lossy();
+            if let Ok(text) = project::planning_guidance(&dir, base, &relative) {
+                guidance += &format!("\n[{relative}]\n{text}\n");
             }
         }
         let inp = &r["input"];
@@ -118,24 +118,31 @@ impl Engine {
                 project::fetch(&integ, s(&r["repo"], "Root"), &base)?;
                 t["repair_base"] = json!(base);
             }
-            let base = if s(&t, "repair_base").is_empty() {
-                work_base(r)
-            } else {
-                s(&t, "repair_base")
-            };
             let parent = if let Some(folder) =
                 r["worker_folder"].as_str().or(r["working_folder"].as_str())
             {
                 let selected =
                     project::subdir(Path::new(s(&r["repo"], "Root")), s(&r["repo"], "Subdir"))?;
                 let folder = Path::new(folder);
-                ensure!(
-                    folder.canonicalize()? == folder && folder.parent() == Some(selected.as_path()),
-                    "working folder has moved"
-                );
-                folder.to_owned()
+                if r["worker_folder"].is_null() && folder == selected {
+                    let directory = workspace::create(r, &selected)?;
+                    self.save(r, "worker-folder-created")?;
+                    directory.keep()
+                } else {
+                    ensure!(
+                        folder.canonicalize()? == folder
+                            && folder.parent() == Some(selected.as_path()),
+                        "working folder has moved"
+                    );
+                    folder.to_owned()
+                }
             } else {
                 self.root(r).join("work")
+            };
+            let base = if s(&t, "repair_base").is_empty() {
+                work_base(r)
+            } else {
+                s(&t, "repair_base")
             };
             let mut path = parent.join(&id);
             if path.exists() {
@@ -184,6 +191,7 @@ impl Engine {
             t["base"] = json!(project::head(&dir)?);
             t["workspace"] = json!(dir);
         } else if !awaiting_consultation(&t)
+            && num(&t["mail_required"]) == 0
             && num(&t["handoff_retries"]) == 0
             && let Ok(sha) = project::milestone(&dir, s(&t, "base"))
             && s(&t, "reply").is_empty()
@@ -279,6 +287,9 @@ impl Engine {
         let req = json!({"role":"worker","profile":r["profiles"][s(&t,"worker")],"dir":cwd,"prompt":prompt,"session":s(&t,"session")});
         self.agent_turn_with(r, "worker", &id, req, |r| {
             t["state"] = json!("running");
+            if let Some(fields) = t.as_object_mut() {
+                fields.remove("mail_question");
+            }
             r["tasks"][i] = t;
         })
     }
@@ -390,11 +401,12 @@ impl Engine {
                     "Delegated milestone {id} committed {sha}. {finding}"
                 )),
             );
-            if t["state"] == "question" {
+            if t["state"] == "question" && t["mail_wait"].is_null() {
                 t["state"] = json!("pending");
                 t["question"] = json!("")
             }
         }
+        mailbox::close(r, &id);
         observe(r, "worker-completed", &id, &finding);
         if dirty {
             finding += "\nUncommitted files remain in this worker's checkout. The candidate uses the reported commit.";
@@ -410,7 +422,13 @@ impl Engine {
         let result = (|| -> Result<()> {
             if !s(res, "error").is_empty() {
                 let t = &r["tasks"][i];
+                if t["mail_wait"].is_object() {
+                    r["tasks"][i]["state"] = json!("question");
+                    return Ok(());
+                }
                 if !awaiting_consultation(t)
+                    && num(&t["mail_required"]) == 0
+                    && s(t, "reply").is_empty()
                     && !children_pending(r, id)
                     && !held(r, id)
                     && num(&t["delivered"]) as usize == a(&t["notes"]).len()
@@ -446,9 +464,16 @@ impl Engine {
                     || matches!(s(&outcome, "status"), "question" | "blocked"),
                 "The worker must ask its coordinator before completing this milestone."
             );
+            if !awaiting_consultation(&r["tasks"][i]) {
+                self.worker_messages(r, turn, a(&outcome["messages"]))?;
+            }
             match s(&outcome, "status") {
                 "committed" | "ready" | "verified" => {
-                    if children_pending(r, id)
+                    if !r["tasks"][i]["mail_wait"].is_null() {
+                        r["tasks"][i]["state"] = json!("question");
+                    } else if !mailbox::review_handoff(&mut r["tasks"][i], turn, &outcome)? {
+                        return Ok(());
+                    } else if children_pending(r, id)
                         || held(r, id)
                         || (num(&r["tasks"][i]["delivered"]) as usize)
                             < a(&r["tasks"][i]["notes"]).len()
@@ -481,15 +506,22 @@ impl Engine {
                 }
                 "question" => {
                     ensure!(!message.trim().is_empty(), "empty question");
+                    let mail = mailbox::legacy(
+                        r,
+                        turn,
+                        &format!("milestone:{id}"),
+                        "coordinator",
+                        (Kind::Question, message, None, "question"),
+                    )?;
+                    r["tasks"][i]["mail_question"] = json!(mail);
                     r["tasks"][i]["state"] = json!("question");
                     r["tasks"][i]["question"] = json!(message);
                     observe(r, "worker-question", id, message);
                 }
                 "finding" => {
                     let j = index(&r["tasks"], s(&outcome, "recipient"))?;
-                    let same_variant = s(&r["tasks"][j], "variant").is_empty()
-                        || s(&r["tasks"][i], "variant").is_empty()
-                        || r["tasks"][j]["variant"] == r["tasks"][i]["variant"];
+                    let same_variant = s(&r["tasks"][j], "variant") == s(&r["tasks"][i], "variant")
+                        && s(&r["tasks"][j], "alternative") == s(&r["tasks"][i], "alternative");
                     ensure!(
                         i != j
                             && !message.is_empty()
@@ -501,6 +533,13 @@ impl Engine {
                             ),
                         "invalid finding recipient"
                     );
+                    mailbox::legacy(
+                        r,
+                        turn,
+                        &format!("milestone:{id}"),
+                        &format!("milestone:{}", s(&outcome, "recipient")),
+                        (Kind::Finding, message, None, "finding"),
+                    )?;
                     push(
                         &mut r["tasks"][j]["notes"],
                         json!(format!("{id}: {message}")),
@@ -519,6 +558,17 @@ impl Engine {
                         "Worker reported a blocker without describing its cause"
                     );
                     r["tasks"][i]["state"] = json!("blocked");
+                }
+                "waiting" => {
+                    ensure!(
+                        r["tasks"][i]["mail_question"].is_string(),
+                        "register a mailbox reply wait first"
+                    );
+                    r["tasks"][i]["state"] = if r["tasks"][i]["mail_wait"].is_null() {
+                        json!("pending")
+                    } else {
+                        json!("question")
+                    };
                 }
                 _ => bail!("unknown worker outcome"),
             };

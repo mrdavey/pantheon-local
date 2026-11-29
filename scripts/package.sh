@@ -31,11 +31,8 @@ cp target/release/examples/hello-check target/release/examples/quotes-check "$st
 for fixture in fixture-agent fixture-release experiment-grader; do
   cp "target/release/examples/$fixture" "$stage/$name/tests/fixtures/"
 done
-for suite in e2e experiments; do
-  executable=$(jq --raw-output --exit-status --arg suite "$suite" 'select(.reason=="compiler-artifact" and .target.kind==["test"] and .target.name==$suite) | .executable' "$stage/tests.json")
-  cp "$executable" "$stage/$name/tests/$suite"
-done
-sed -e 's|](../README.md|](README.md|' -e 's|](model-routing.md)|](docs/model-routing.md)|' -e 's|](experiments.md)|](docs/experiments.md)|' docs/getting-started.md > "$stage/$name/START-HERE.md"
+version=$("$stage/$name/swarm" --version)
+node scripts/package-files.mjs "$stage/$name" "${version#swarm }" "$stage/tests.json"
 if [ "$os" = darwin ]; then
   cp scripts/open-pantheon-local.command "$stage/$name/Open Pantheon Local.command"
 fi

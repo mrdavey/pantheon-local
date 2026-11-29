@@ -1,5 +1,7 @@
 //! Explicit, signed-in native-agent qualification. These tests consume provider quota.
 mod common;
+#[path = "native/mailbox.rs"]
+mod mailbox;
 use anyhow::{Context, Result, ensure};
 use common::*;
 use serde_json::{Value, json};

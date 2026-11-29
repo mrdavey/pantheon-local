@@ -14,12 +14,14 @@ use scheduler::budget;
 mod candidate;
 mod commands;
 pub(crate) mod failure_log;
+pub(crate) mod mailbox;
 mod pool;
 mod recovery;
 mod scheduler;
 #[cfg(test)]
 mod tests;
 mod worker;
+mod workspace;
 
 pub struct Engine {
     pub dir: PathBuf,
@@ -135,6 +137,7 @@ pub fn record_answer(r: &mut Value, q: usize, text: &str) {
             match s(t, "state") {
                 "question" => {
                     t["state"] = json!("pending");
+                    t["mail_wait"] = Value::Null;
                     t["question"] = json!("");
                     t["reply"] = json!(text)
                 }
@@ -313,7 +316,19 @@ impl Engine {
     }
     fn save(&self, r: &mut Value, kind: &str) -> Result<()> {
         recovery::report_failures(r);
-        self.store.save(r, kind, &[])
+        self.save_with_cases(r, kind, &[])
+    }
+    fn save_with_cases(&self, r: &mut Value, kind: &str, cases: &[Value]) -> Result<()> {
+        let mail = mailbox::changes(r)?;
+        self.store.save_with_mail(r, kind, cases, &mail)?;
+        if mail
+            .iter()
+            .any(|change| matches!(change, crate::store::mail::Change::Send(_)))
+            && let Err(error) = self.offer_mail(r)
+        {
+            eprintln!("mailbox wake will retry: {error:#}");
+        }
+        Ok(())
     }
     pub fn assign(&self, r: &Value, tasks: &mut [Value]) {
         let catalog = read(self.root(r).join("benchmarks.json"))
@@ -543,15 +558,8 @@ impl Engine {
             r["input"]["attachments"] = crate::attachments::save(&self.root(&r), attachments)?;
         }
         let selected = project::subdir(Path::new(&repo.root), &repo.subdir)?;
-        let workspace = tempfile::Builder::new()
-            .prefix(&format!("Pantheon work {}", s(&r, "id")))
-            .rand_bytes(0)
-            .tempdir_in(&selected)?;
-        // Each milestone is an independent checkout. Keep even the marker out
-        // of the target index and leave these user-visible files on run deletion.
-        fs::write(workspace.path().join(".gitignore"), "*\n")?;
-        r["worker_folder"] = json!(workspace.path());
         r["working_folder"] = json!(selected);
+        let workspace = workspace::create(&mut r, &selected)?;
         self.save(&mut r, "started")?;
         let _ = workspace.keep();
         let _ = pending.keep();
@@ -681,13 +689,21 @@ impl Engine {
         let id = uid();
         let dir = self.jobdir(r, &id);
         fs::create_dir_all(&dir)?;
-        supervisor::write_json(&dir.join("job.json"), &job)?;
         let agent = match role {
             "worker" => worker.map(|t| &t["worker"]),
             "plan" | "repair" | "observe" | "chat" | "pricing" => Some(&r["input"]["coordinator"]),
             _ => None,
         };
         let mut turn = json!({"id":id,"started":chrono::Utc::now().timestamp_millis(),"agent":agent,"task":task,"role":role,"generation":r["generation"],"round":r["round"],"policy":r["policy"],"state":"running","messages":msg_count});
+        if job["request"].is_object() {
+            self.mail_prepare(
+                r,
+                &mut turn,
+                &mut job["request"],
+                worker.is_some_and(worker::awaiting_consultation),
+            )?;
+        }
+        supervisor::write_json(&dir.join("job.json"), &job)?;
         if role == "observe" {
             let mut ids = std::collections::BTreeSet::new();
             for event in a(&r["observations"]).iter().take(30) {

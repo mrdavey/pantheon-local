@@ -6,16 +6,17 @@ use nix::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
         process::CommandExt,
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, LazyLock, Mutex,
         atomic::{AtomicI32, Ordering},
     },
     thread,
@@ -23,6 +24,7 @@ use std::{
 };
 
 static ACTIVE_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
+static LOCAL_LAUNCHES: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
 
 pub(crate) fn set_active_child_group(pgid: i32) {
     ACTIVE_CHILD_PGID.store(pgid, Ordering::Release);
@@ -69,8 +71,11 @@ pub fn spawn_with_state(dir: &Path, state: &Path) -> Result<()> {
         crate::run::release::scrub_worker(&mut cmd, state)?;
     }
     let mut child = cmd.spawn()?;
+    let job = dir.to_path_buf();
+    LOCAL_LAUNCHES.lock().unwrap().insert(job.clone());
     thread::spawn(move || {
         let _ = child.wait();
+        LOCAL_LAUNCHES.lock().unwrap().remove(&job);
     });
     Ok(())
 }
@@ -177,7 +182,7 @@ fn execute(dir: &Path) -> Result<Value> {
                     }
                 });
             }
-            let result = crate::adapter::run(request, None, |mut event| {
+            let result = crate::adapter::run_job(request, None, Some(dir), |mut event| {
                 if let Ok(mut guard) = logger.lock() {
                     let (writer, error, chat, metrics, agents) = &mut *guard;
                     if let Some(obj) = event.as_object_mut() {
@@ -271,7 +276,11 @@ fn identity(dir: &Path) -> Result<Option<Pid>> {
     Ok((getpgid(Some(pid)) == Ok(pid)).then_some(pid))
 }
 pub fn reception(dir: &Path) -> Option<Value> {
-    receive(dir, || identity(dir).ok().flatten().is_some())
+    receive(dir, || {
+        // A process launched by this daemon can still be starting when the
+        // on-disk claim is absent. The child handle fences that window.
+        LOCAL_LAUNCHES.lock().unwrap().contains(dir) || identity(dir).ok().flatten().is_some()
+    })
 }
 
 fn receive(dir: &Path, running: impl FnOnce() -> bool) -> Option<Value> {
@@ -317,6 +326,20 @@ pub fn stop_job(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_for_a_locally_owned_process_to_publish_its_claim() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let job = File::create(dir.path().join("job.json"))?;
+        job.set_modified(std::time::SystemTime::now() - Duration::from_secs(10))?;
+        let path = dir.path().to_path_buf();
+        LOCAL_LAUNCHES.lock().unwrap().insert(path.clone());
+        let starting = reception(&path);
+        LOCAL_LAUNCHES.lock().unwrap().remove(&path);
+        assert!(starting.is_none());
+        assert!(reception(&path).is_some());
+        Ok(())
+    }
 
     #[test]
     fn receives_a_result_published_during_the_process_check() -> Result<()> {

@@ -30,7 +30,7 @@ Open **Run settings** from the gear on the run page to pause, resume, require re
 
 ## Inspect a run
 
-In **Run settings → Workspace**, the working folder opens the project directory selected at the start of the run. Workers use isolated milestone checkouts so they can edit in parallel. Passing work appears on the target branch when it lands. New runs keep their milestone checkouts under **Pantheon work &lt;run ID&gt;** inside the selected project. Deleting the run keeps those project-side files.
+In **Run settings → Workspace**, the working folder opens the project directory selected at the start of the run. Workers use isolated milestone checkouts so they can edit in parallel. Passing work appears on the target branch when it lands. New runs keep their milestone checkouts under **Pantheon work &lt;run ID&gt;** inside the selected project. After landing, Pantheon moves that run’s folder to the system Trash. You can recover worker-only files there until you empty Trash. A follow-up round creates a fresh folder when its first worker starts. When you upgrade, Pantheon also cleans up folders recorded for previously landed runs. A stopped run keeps its project-side files, including when you delete the run.
 
 The workbench opens in dark mode. Use **Appearance** in the top bar to choose Light or follow your system.
 
@@ -41,6 +41,8 @@ On the map, choose a colored worker filter to dim other workers’ assignments. 
 Choose **Add task**, describe the work, then select **Create milestone(s)**. The loading bar stays visible while the coordinator prepares a reply. The workbench then opens that reply in **Coordinator chat**. Review the proposed milestones and choose **Add to run**. Any extra checks join the run’s suite. You can also request milestones in coordinator chat. Adding work after landing starts a new round.
 
 Open **Agents** to see the coordinator, workers, and their delegated assignments. Select an agent or assignment to open its latest output. Use **Turn** to inspect earlier attempts. **Output** shows messages, commands, errors and any reasoning the harness publishes. **Raw log** shows the captured log records. A reasoning-token count appears when the harness reports one.
+
+Open **Agent messages** to follow the run's group conversation. Each message names the sender and recipients. Open **Delivery details** to see who acknowledged it, which deliveries are still queued, and which messages go through a parent. Select **View turn** beside a receipt to open its activity log. Follow a reply to read its thread. **View messages** in Agents and milestone details opens a filtered timeline. Use **Coordinator chat** to give direction.
 
 Native subagents appear under the turn that started them when the harness identifies them. A child can have a result with **Transcript unavailable** when the harness only reports the result. The run keeps its recorded logs after landing or stopping, including across service restarts. Deleting the run removes these saved logs.
 
@@ -57,7 +59,7 @@ In **Metrics**, choose an agent, model, role or time range. Time ranges end at t
 
 ## If setup gets stuck
 
-- **Project folder has files but no commits.** Choose an empty folder for a new project. To use existing files, use **Advanced settings → Initial import files → Choose files…**. Select multiple files, choose **Add more files…** to add another batch, or remove individual entries before starting. These files become the first Git commit. Pantheon checks the selection before initializing a new repository.
+- **Project folder has files but no commits.** Choose an empty folder for a new project. To use existing files, use **Advanced settings → Initial import files → Choose files…**. Select multiple files, choose **Add more files…** to add another batch, or remove individual entries before starting. These files become the first Git commit. Pantheon checks the selection before initializing a new repository. Once Git initializes the folder, it stays a repository if setup stops. If Pantheon reports that the first commit was saved but the index update failed, resolve the Git error and run `git restore --staged -- <selected-files>` for the imported files. Retry with the initial import selection cleared.
 - **Folder access denied on Mac.** In System Settings → Privacy & Security → Files & Folders, allow your launching terminal to access the project folder, then reopen the workbench. You can also choose a project outside the protected folder.
 - **Browse is unavailable on Linux.** Enter the project path, or install Zenity or KDialog on the computer running Pantheon Local.
 - **Landing is waiting on a worktree.** Run `git worktree list` to locate the target. Finish the rebase or bisect that is using the branch. If two worktrees have the target checked out, switch one to another branch. Then retry landing.

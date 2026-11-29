@@ -78,6 +78,13 @@ pub fn roster(run: &Value, root: &Path) -> Result<Value> {
     Ok(rows.into())
 }
 
+pub(crate) fn running_children(dir: &Path) -> Result<impl Iterator<Item = (String, String)>> {
+    Ok(stored(dir)?
+        .into_iter()
+        .filter(|(_, child)| child.state == "running")
+        .map(|(id, child)| (id, child.title)))
+}
+
 pub fn child_dir(dir: &Path, id: &str) -> Result<PathBuf> {
     ensure!(stored(dir)?.contains_key(id), "unknown subagent");
     Ok(log_dir(dir, id))

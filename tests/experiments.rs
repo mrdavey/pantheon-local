@@ -30,6 +30,12 @@ fn measured_selection_durable_feedback_combination_and_evidence_reuse() -> Resul
     let mut svc = Service::new(tmp.path())?;
     let url = start(&svc, &project, json!({"delivery":"auto"}))?;
     let landed = svc.wait_state(&url, "landed")?;
+    let folder = project.join(format!("Pantheon work {}", landed["id"].as_str().unwrap()));
+    until(TIMEOUT, || Ok((!folder.exists()).then_some(())))?;
+    // A restored folder belongs to the developer. The next round needs its own.
+    fs::create_dir(&folder)?;
+    fs::write(folder.join(".gitignore"), "*\n")?;
+    fs::write(folder.join("personal.txt"), "keep")?;
     let chosen = &landed["selection"]["candidate"];
     let best = item(&landed["candidates"], "id", chosen)?;
     let loser = item(&landed["candidates"], "name", &json!("fast"))?;
@@ -66,6 +72,13 @@ fn measured_selection_durable_feedback_combination_and_evidence_reuse() -> Resul
         .iter()
         .find(|c| c["round"] == 2 && c["baseline"] != true)
         .context("combined candidate")?;
+    let next_folder = Path::new(
+        combined["worker_folder"]
+            .as_str()
+            .context("round two worker folder")?,
+    );
+    assert!(next_folder.is_dir() && next_folder != folder);
+    assert_eq!(fs::read_to_string(folder.join("personal.txt"))?, "keep");
     assert_eq!(mixed["parents"], json!([chosen, loser["id"]]));
     assert_eq!(mixed["score"]["relevance"]["value"].as_f64(), Some(8.0));
     assert_eq!(

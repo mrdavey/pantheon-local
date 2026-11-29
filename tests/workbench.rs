@@ -702,6 +702,10 @@ fn compare(h: &Harness) -> Result<()> {
     b.text("Eval suite").click()?;
     b.text("latency must be at most 5 ms").visible()?;
     h.click("Close dialog")?;
+    b.text("Project eval cases").click()?;
+    b.text("No saved cases for this project.").visible()?;
+    b.key("\u{e00c}")?;
+    h.button("Project eval cases").focused()?;
     let balanced = h.button("balanced, 7 relevance (hits)");
     balanced.focus()?;
     balanced.focused()?;
@@ -748,6 +752,36 @@ fn compare(h: &Harness) -> Result<()> {
     h.click("Evaluation tools")?;
     b.text("Project eval cases").click()?;
     b.text("Exact title lookup should survive.").visible()?;
+    h.click("Close dialog")?;
+    // Another run can add project cases while this experiment stays open.
+    // Fill the remainder of the daemon's 100-record page in the temporary store.
+    let mut db = rusqlite::Connection::open(h.svc.state.join("swarm.sqlite"))?;
+    let tx = db.transaction()?;
+    let project: String =
+        tx.query_row("SELECT project FROM cases LIMIT 1", [], |row| row.get(0))?;
+    for n in 2..=100 {
+        let id = format!("case-{n}");
+        let entry = json!({"id":id, "revision":1, "scenario":format!("Saved scenario {n}"), "state":"proposed"});
+        tx.execute(
+            "INSERT INTO cases (project,id,revision,body) VALUES (?1,?2,1,?3)",
+            rusqlite::params![project, id, serde_json::to_vec(&entry)?],
+        )?;
+    }
+    tx.commit()?;
+    b.text("Project eval cases").click()?;
+    b.text("Saved scenario 100").visible()?;
+    h.proxy.inject(Once::ProjectCasesFailure);
+    h.click("Load older revisions")?;
+    b.role("alert", "").contains("Temporarily unavailable")?;
+    b.text("Saved scenario 100").visible()?;
+    h.click("Reload cases")?;
+    h.button("Reload cases").absent()?;
+    h.button("Load older revisions").absent()?;
+    b.text("Exact title lookup should survive.").visible()?;
+    h.click("Close dialog")?;
+    b.text("Project run history").click()?;
+    b.role("dialog", "Project run history")
+        .contains("Measure approaches")?;
     h.click("Close dialog")?;
     h.click("Improve this version")?;
     b.role("checkbox", "fast").checked(true)?;
@@ -830,6 +864,115 @@ scenario!(
     color_and_keyboard
 );
 scenario!(desktop_setup_recovery, mobile_setup_recovery, failures);
+
+fn agent_messages(h: &Harness) -> Result<()> {
+    let goal = "Inspect the assignment map";
+    let run = h.svc.post("/runs", &json!({"path":h.repo("mail-view")?,"prompt":goal,"coordinator":"first","workers":["writer","writer-two"],"delivery":"review"}))?;
+    let path = common::run_path(&run)?;
+    let reviewed = h.svc.wait_state(&path, "review")?;
+    let receiving_turn = reviewed["turns"]
+        .as_array()
+        .context("run turns")?
+        .iter()
+        .find(|t| t["task"] == "api" && t["role"] == "worker")
+        .context("API worker turn")?["id"]
+        .as_str()
+        .context("worker turn ID")?;
+    let worker = json!({"id":"milestone:api","name":"API worker","milestone":"api"});
+    let coordinator = json!({"id":"coordinator","name":"Coordinator"});
+    let ui = json!({"id":"milestone:ui","name":"UI worker","milestone":"ui"});
+    let child = json!({"id":"subagent:turn-x:reviewer","name":"Accessibility reviewer","milestone":"ui","parent":"milestone:ui"});
+    let test = json!({"id":"milestone:foundation","name":"Test worker","milestone":"foundation"});
+    let first = "a".repeat(64);
+    let second = "b".repeat(64);
+    let at = chrono::Utc::now().timestamp_millis();
+    let mut question = json!({"id":first,"sequence":1,"round":1,"kind":"question","at":at,"sender":worker,
+        "text":"What should the endpoint return on the final page?","replies":1,
+        "recipients":[{"identity":coordinator,"state":"included","at":at}]});
+    let answer = json!({"id":second,"sequence":2,"round":1,"kind":"reply","at":at+45_000,"sender":coordinator,
+        "text":"Omit `next_cursor` on the final page.","reply_to":first,"reply_author":worker,
+        "recipients":[{"identity":worker,"state":"acknowledged","at":at,"turn":receiving_turn},
+            {"identity":child,"state":"presented","relay":ui,"at":at+54_000},
+            {"identity":test,"state":"queued"}]});
+    h.proxy.mail(&path, question.clone(), answer.clone());
+    h.goto()?;
+    h.run_button(goal).click()?;
+    h.proxy.inject(Once::MailFailure);
+    h.click("Agent messages")?;
+    h.b.role("alert", "").contains("Temporarily unavailable")?;
+    h.click("Try again")?;
+
+    let timeline = h.b.role("region", "Message timeline");
+    let reply = timeline.xpath(".//article[.//code='next_cursor']");
+    reply.contains("Coordinator")?;
+    reply.contains("API worker, Accessibility reviewer")?;
+    let more = reply.xpath(".//button[@aria-label='Show 1 more recipients']");
+    if h.mobile {
+        more.click()?;
+    } else {
+        more.focus()?;
+        h.b.key("\u{e007}")?;
+    }
+    reply.contains("Acknowledged")?;
+    reply.contains("Presented")?;
+    reply.contains("Via UI worker")?;
+    reply.contains("Test worker")?;
+    reply.contains("Queued for next turn")?;
+    h.b.role("link", "View turn for API worker").click()?;
+    h.b.label("Turn log").visible()?;
+    ensure!(h.b.url()?.contains(&format!("turn={receiving_turn}")));
+    h.b.eval("history.back()", vec![])?;
+    h.click("Earlier messages")?;
+    let root = timeline.xpath(&format!(".//article[@data-message='{first}']"));
+    root.contains("Included in prompt")?;
+    question["recipients"][0]["state"] = json!("acknowledged");
+    h.proxy.mail(&path, question, answer);
+    h.svc.post(&path, &json!({"kind":"stop"}))?;
+    root.contains("Acknowledged")?;
+    let link = h.b.role("link", "In reply to API worker");
+    link.click()?;
+    let thread = h.b.label("Message thread");
+    thread.contains("What should the endpoint return on the final page?")?;
+    thread.contains("Omit next_cursor on the final page.")?;
+    let thread_url = h.b.url()?;
+    ensure!(thread_url.contains(&format!("message={first}")));
+    if h.mobile {
+        timeline.absent()?;
+    } else {
+        timeline.visible()?;
+    }
+    h.no_overflow()?;
+    h.click("Back to messages")?;
+    link.focused()?;
+
+    h.b.goto(&thread_url)?;
+    thread.visible()?;
+    h.b.reload()?;
+    thread.contains("What should the endpoint return on the final page?")?;
+    h.click("Back to messages")?;
+    h.b.label("Filter by participant")
+        .select("milestone:foundation")?;
+    timeline.contains("Omit next_cursor on the final page.")?;
+    timeline
+        .xpath(".//article[.//p[contains(., 'What should the endpoint return')]]")
+        .absent()?;
+    h.click("Milestones")?;
+    h.b.xpath("//button[@data-task='api']").click()?;
+    h.click("View messages")?;
+    h.b.label("Filter by milestone").value("api")?;
+    h.click("Agents")?;
+    h.b.xpath("//button[@data-agent-key='milestone:api']")
+        .click()?;
+    h.click("View messages")?;
+    h.b.label("Filter by participant").value("milestone:api")?;
+    h.no_overflow()
+}
+scenario!(
+    desktop_agent_messages,
+    mobile_agent_messages,
+    agent_messages
+);
+
 fn blocked_milestone(h: &Harness) -> Result<()> {
     let brief =
         "Goal\nRecover the fixture milestone\n\nRequirements\nUse the reviewed worker files.";
@@ -1654,6 +1797,7 @@ fn runs_navigation(h: &Harness) -> Result<()> {
             "Milestones",
             "Agents",
             "Coordinator chat",
+            "Agent messages",
             "Activity Log",
             "Metrics",
             "Experiment"

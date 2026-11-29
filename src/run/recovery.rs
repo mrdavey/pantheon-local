@@ -234,6 +234,7 @@ pub(super) fn supersede(
     old["state"] = json!("superseded");
     old["superseded_by"] = json!(replacement);
     push(&mut old["notes"], json!(instruction));
+    super::mailbox::close(r, id);
     r["state"] = json!("working");
     Ok(())
 }

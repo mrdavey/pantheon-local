@@ -190,6 +190,44 @@ function Cases({ run, candidates, api }) {
   </section></Card>;
 }
 
+function ProjectRecords({ kind, run, api, openRun, onClose }) {
+  const cases = kind === "cases";
+  const [entries, setEntries] = useState([]);
+  const [next, setNext] = useState(null);
+  const [request, setRequest] = useState({ before: null });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = request.before ? "?before=" + request.before : "";
+    setLoading(true);
+    setError("");
+    api(`/runs/${run.id}/${kind}${query}`, undefined, controller.signal).then(batch => {
+      if (controller.signal.aborted) return;
+      setEntries(current => request.before ? [...current, ...batch] : batch);
+      setNext(batch.length === (cases ? 100 : 20) ? batch.at(-1).cursor : null);
+    }).catch(problem => {
+      if (!controller.signal.aborted) setError(problem.message);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [api, run.id, kind, cases, request]);
+
+  return <Dialog title={cases ? "Project eval cases" : "Project run history"} onClose={onClose}>
+    {loading && <Loading>{cases ? "Loading cases…" : "Loading history…"}</Loading>}
+    {error && <><p role="alert" className="notice error">{error}</p>
+      <Button variant="outline" onClick={() => setRequest({ before: request.before })}>{cases ? "Reload cases" : "Reload history"}</Button></>}
+    {cases && !loading && !error && !entries.length && <p>No saved cases for this project.</p>}
+    {cases ? entries.map(entry => <article className="row" key={entry.cursor}><strong>{entry.scenario}</strong>
+      <p>Expected · {entry.expected}</p><Markdown>{entry.why}</Markdown><small>{entry.active ? "Active in this suite" : entry.state} · Revision {entry.revision} · {entry.author}</small></article>) :
+      <ul>{entries.map(entry => <li key={entry.id}><Button variant="outline" disabled={entry.id === run.id}
+        onClick={() => openRun(entry.id)}>{runTitle(entry)} · {entry.state}</Button></li>)}</ul>}
+    {next && !error && <Button variant="outline" disabled={loading} onClick={() => setRequest({ before: next })}>
+      {cases ? "Load older revisions" : "Load older runs"}</Button>}
+  </Dialog>;
+}
+
 export function Experiment({ active, run, act, perform, api, busy, openRun, explain }) {
   const [base, setBase] = useState("");
   const [donors, setDonors] = useState([]);
@@ -201,13 +239,7 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
   const route = useRoute();
   const detail = active ? route.detail : "";
   const setDetail = detail => changeRoute({detail});
-  const [savedCases, setSavedCases] = useState(null);
-  const [loadingCases, setLoadingCases] = useState(false);
-  const [casesError, setCasesError] = useState("");
   const [ab, setAB] = useState({});
-  const [history, setHistory] = useState(null);
-  const [loadingHistory, setLoadingHistory] = useState(false);
-  const [historyError, setHistoryError] = useState("");
   const inspected = active && route.candidate;
   const setInspected = candidate => changeRoute({candidate});
   const round = Number(route.round) || 0;
@@ -232,36 +264,6 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
     (!q.tasks?.length || q.tasks.some((task) => winner?.tasks?.includes(task))));
   const rule = run.policies?.find((entry) => entry.revision === latestPolicy)?.rule ||
     (latestPolicy === run.policy ? run.input.recipe.rule : null);
-  const loadCases = async (before = "") => {
-    if (loadingCases) return;
-    setLoadingCases(true);
-    setCasesError("");
-    try {
-      const batch = await api("/runs/" + run.id + "/cases" + (before ? "?before=" + before : ""));
-      setSavedCases((current) => before && current ? [...current, ...batch] : batch);
-    } catch (problem) {
-      setCasesError(problem.message);
-    } finally {
-      setLoadingCases(false);
-    }
-  };
-  const loadHistory = async (before = "") => {
-    if (loadingHistory) return;
-    setLoadingHistory(true);
-    setHistoryError("");
-    try {
-      const batch = await api("/runs/" + run.id + "/history" + (before ? "?before=" + before : ""));
-      setHistory((current) => before && current ? [...current, ...batch] : batch);
-    } catch (problem) {
-      setHistoryError(problem.message);
-    } finally {
-      setLoadingHistory(false);
-    }
-  };
-  useEffect(() => {
-    if (detail === "history" && !history) loadHistory();
-    if (detail === "cases" && !savedCases) loadCases();
-  }, [detail]);
   const evalRunning = (run.turns || []).some((t) => t.state === "running" && (t.role === "eval" || (t.role === "worker" && run.state === "evaluating")));
   const canUpdateSuite = !run.landing && !run.combination && !evalRunning && (
     ["working", "evaluating", "review", "blocked", "repairing", "budget"].includes(run.state) ||
@@ -369,23 +371,8 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
         busy={busy || !canUpdateSuite}
         onSave={async (recipe) => { const ok = await act({ kind: "update-suite", recipe }); if (ok) setDetail(""); return ok; }} />
     </Dialog>}
-    {detail === "cases" && <Dialog title="Project eval cases" onClose={() => setDetail("")}>
-      {casesError && <p role="alert" className="notice error">{casesError}</p>}
-      {loadingCases && <Loading>Loading cases…</Loading>}
-      {!savedCases && !loadingCases && <Button variant="outline" onClick={() => loadCases()}>Reload cases</Button>}
-      {savedCases && !savedCases.length && <p>No saved cases for this project.</p>}
-      {savedCases?.map((entry) => <article className="row" key={entry.cursor}><strong>{entry.scenario}</strong>
-        <p>Expected · {entry.expected}</p><Markdown>{entry.why}</Markdown><small>{entry.active ? "Active in this suite" : entry.state} · Revision {entry.revision} · {entry.author}</small></article>)}
-      {savedCases?.length >= 100 && savedCases.length % 100 === 0 && <Button variant="outline" disabled={loadingCases} onClick={() => loadCases(savedCases.at(-1).cursor)}>Load older revisions</Button>}
-    </Dialog>}
-    {detail === "history" && <Dialog title="Project run history" onClose={() => setDetail("")}>
-      {historyError && <p role="alert" className="notice error">{historyError}</p>}
-      {loadingHistory && <Loading>Loading history…</Loading>}
-      {!history && !loadingHistory && <Button variant="outline" onClick={() => loadHistory()}>Reload history</Button>}
-      <ul>{history?.map((entry) => <li key={entry.id}><Button variant="outline" disabled={entry.id === run.id}
-        onClick={() => openRun(entry.id)}>{runTitle(entry)} · {entry.state}</Button></li>)}</ul>
-      {history?.length >= 20 && history.length % 20 === 0 && <Button variant="outline" disabled={loadingHistory} onClick={() => loadHistory(history.at(-1).cursor)}>Load older runs</Button>}
-    </Dialog>}
+    {(detail === "cases" || detail === "history") &&
+      <ProjectRecords key={detail} kind={detail} {...{run, api, openRun}} onClose={() => setDetail("")} />}
     {detail === "feedback" && <Dialog title="Give feedback" onClose={() => setDetail("")}><form className="experiment-feedback" onSubmit={(event) => {
       event.preventDefault(); act({ kind: "feedback", text: feedback, candidate: winner?.id, task: rollout ? "rollout" : "" })
         .then((ok) => { if (ok) { setFeedback(""); setDetail(""); } });

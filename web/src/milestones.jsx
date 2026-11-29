@@ -17,7 +17,7 @@ import { canRetryMilestone, retryTokens, shortSummary } from "./run-summary";
 import { RoutingEvidence } from "./conversation";
 import { AssignmentMap } from "./assignment-map";
 
-export function MilestoneDetails({ run, task, api, act, busy, explain, openMilestone, onClose, route }) {
+export function MilestoneDetails({ run, task, api, act, busy, explain, openMilestone, onClose, route, openMessages }) {
   const [expandedId, setExpandedId] = useState(null);
   const detailsOpen = expandedId === task.id;
   const detailsId = useId();
@@ -42,6 +42,7 @@ export function MilestoneDetails({ run, task, api, act, busy, explain, openMiles
         )}
       </div>
       <AssignmentFacts key={task.id} {...{ run, task, api, act, busy, openMilestone }} />
+      <Button variant="outline" size="sm" onClick={() => openMessages({milestone:task.id})}>View messages</Button>
       <section aria-label="Milestone activity"><h3>Activity log</h3>
         <ActivityLog run={run} api={api} route={route} milestone={task.id} explain={(kind,id) => {onClose(); explain(kind,id);}}/>
       </section>
@@ -225,7 +226,7 @@ const lanes = [
   ["Needs attention", ["blocked", "question", "interrupted"]],
   ["Done", ["committed", "abandoned", "superseded"]],
 ];
-export function Milestones({ route, run, api, act, busy, explain, question, selected, setSelected, openProposalReply }) {
+export function Milestones({ route, run, api, act, busy, explain, question, selected, setSelected, openProposalReply, openMessages }) {
   const view = views.some(([id]) => id === route.layout) ? route.layout : "table";
   const setView = layout => changeRoute({tab:"milestones", layout, milestone:null});
   const adding = route.tab === "milestones" && route.add === "task";
@@ -246,7 +247,7 @@ export function Milestones({ route, run, api, act, busy, explain, question, sele
     return (
       task && (
         <MilestoneDetails
-          {...{ task, run, api, act, busy, route }}
+          {...{ task, run, api, act, busy, route, openMessages }}
           openMilestone={setSelected}
           explain={(kind, id) => {
             beforeExplain?.();

@@ -1,0 +1,989 @@
+use super::Store;
+use anyhow::{Context, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Identity {
+    pub id: String,
+    pub name: String,
+    pub milestone: Option<String>,
+    pub parent: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Recipient {
+    pub identity: Identity,
+    pub relay: Option<Identity>,
+}
+
+impl Recipient {
+    fn route(&self) -> &Identity {
+        self.relay.as_ref().unwrap_or(&self.identity)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Note,
+    Question,
+    Reply,
+    Finding,
+    Decision,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Outgoing {
+    pub key: String,
+    pub round: i64,
+    pub sender: Identity,
+    pub recipients: Vec<Recipient>,
+    pub kind: Kind,
+    pub text: String,
+    pub reply_to: Option<String>,
+    pub source_turn: Option<String>,
+}
+
+impl Outgoing {
+    pub fn id(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update((self.sender.id.len() as u64).to_be_bytes());
+        hash.update(&self.sender.id);
+        hash.update(&self.key);
+        hex::encode(hash.finalize())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    Queued,
+    Included,
+    Presented,
+    Acknowledged,
+    Uncertain,
+    Closed,
+}
+
+impl DeliveryState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Included => "included",
+            Self::Presented => "presented",
+            Self::Acknowledged => "acknowledged",
+            Self::Uncertain => "uncertain",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum Change {
+    Send(Outgoing),
+    Receipt {
+        message: String,
+        recipient: String,
+        state: DeliveryState,
+        turn: Option<String>,
+    },
+    Close {
+        recipient: String,
+        round: i64,
+    },
+    CloseRound {
+        round: i64,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Delivery {
+    pub identity: Identity,
+    pub relay: Option<Identity>,
+    pub state: DeliveryState,
+    pub at: Option<i64>,
+    pub turn: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Message {
+    pub id: String,
+    pub round: i64,
+    pub sequence: i64,
+    pub sender: Identity,
+    pub recipients: Vec<Delivery>,
+    pub kind: Kind,
+    pub text: String,
+    pub reply_to: Option<String>,
+    pub reply_author: Option<Identity>,
+    pub source_turn: Option<String>,
+    pub at: i64,
+    pub replies: i64,
+}
+
+pub(super) fn create_tables(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS mail_messages (
+            run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+            id TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            round INTEGER NOT NULL,
+            sender TEXT NOT NULL,
+            sender_milestone TEXT,
+            reply_to TEXT,
+            root TEXT,
+            at INTEGER NOT NULL,
+            body BLOB NOT NULL,
+            PRIMARY KEY(run_id, id),
+            UNIQUE(run_id, sequence)
+        );
+        CREATE INDEX IF NOT EXISTS mail_senders ON mail_messages(run_id, sender, sequence);
+        CREATE INDEX IF NOT EXISTS mail_sender_milestones ON mail_messages(run_id, sender_milestone, sequence);
+        CREATE INDEX IF NOT EXISTS mail_rounds ON mail_messages(run_id, round, sequence);
+        CREATE INDEX IF NOT EXISTS mail_threads ON mail_messages(run_id, root, sequence);
+        CREATE INDEX IF NOT EXISTS mail_replies ON mail_messages(run_id, reply_to);
+        CREATE TABLE IF NOT EXISTS mail_deliveries (
+            run_id TEXT NOT NULL,
+            message TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            round INTEGER NOT NULL,
+            identity TEXT NOT NULL,
+            route TEXT NOT NULL,
+            milestone TEXT,
+            route_milestone TEXT,
+            state TEXT NOT NULL,
+            at INTEGER,
+            turn TEXT,
+            body BLOB NOT NULL,
+            PRIMARY KEY(run_id, message, position),
+            UNIQUE(run_id, message, identity),
+            FOREIGN KEY(run_id, message) REFERENCES mail_messages(run_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS mail_deliveries_identity ON mail_deliveries(run_id, identity, message);
+        CREATE INDEX IF NOT EXISTS mail_deliveries_route ON mail_deliveries(run_id, route, message);
+        CREATE INDEX IF NOT EXISTS mail_deliveries_milestone ON mail_deliveries(run_id, milestone, message);
+        CREATE INDEX IF NOT EXISTS mail_relay_milestone ON mail_deliveries(run_id, route_milestone, message);
+        CREATE INDEX IF NOT EXISTS mail_pending ON mail_deliveries(run_id, route, round, message) WHERE state='queued';
+        CREATE TABLE IF NOT EXISTS mail_people (
+            run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+            id TEXT NOT NULL,
+            body BLOB NOT NULL,
+            PRIMARY KEY(run_id, id)
+        );",
+    )?;
+    Ok(())
+}
+
+fn max_sequence(conn: &Connection, run: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT coalesce(max(sequence),0) FROM mail_messages WHERE run_id=?",
+        [run],
+        |row| row.get(0),
+    )?)
+}
+
+pub(super) fn apply(tx: &Transaction, run: &str, changes: &[Change]) -> Result<bool> {
+    let mut changed = false;
+    let at = chrono::Utc::now().timestamp_millis();
+    for change in changes {
+        changed |= match change {
+            Change::Send(outgoing) => send(tx, run, outgoing, at)?,
+            Change::Receipt {
+                message,
+                recipient,
+                state,
+                turn,
+            } => receipt(tx, run, message, recipient, *state, turn.as_deref(), at)?,
+            Change::Close { recipient, round } => close(tx, run, *round, Some(recipient), at)?,
+            Change::CloseRound { round } => close(tx, run, *round, None, at)?,
+        };
+    }
+    Ok(changed)
+}
+
+fn save_person(tx: &Transaction, run: &str, person: &Identity) -> Result<()> {
+    tx.execute(
+        "INSERT INTO mail_people VALUES (?,?,?) ON CONFLICT(run_id,id) DO UPDATE SET body=excluded.body",
+        params![run, person.id, serde_json::to_vec(person)?],
+    )?;
+    Ok(())
+}
+
+fn send(tx: &Transaction, run: &str, outgoing: &Outgoing, at: i64) -> Result<bool> {
+    let id = outgoing.id();
+    let body = serde_json::to_vec(outgoing)?;
+    let previous: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT body FROM mail_messages WHERE run_id=? AND id=?",
+            params![run, id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(previous) = previous {
+        ensure!(
+            previous == body,
+            "mail retry key already used with different content"
+        );
+        return Ok(false);
+    }
+    ensure!(
+        !outgoing.key.is_empty()
+            && outgoing.key.len() <= 256
+            && !outgoing.sender.id.is_empty()
+            && !outgoing.text.trim().is_empty()
+            && outgoing.text.len() <= 24_000,
+        "invalid mail sender, key, or message size"
+    );
+    ensure!(
+        !outgoing.recipients.is_empty() && outgoing.recipients.len() <= 64,
+        "select up to 64 message recipients"
+    );
+    let mut seen = HashSet::new();
+    for target in &outgoing.recipients {
+        ensure!(
+            !target.identity.id.is_empty()
+                && !target.route().id.is_empty()
+                && seen.insert(&target.identity.id),
+            "empty or duplicate message recipient"
+        );
+    }
+    let root = outgoing
+        .reply_to
+        .as_ref()
+        .map(|parent| {
+            tx.query_row(
+                "SELECT coalesce(root,id) FROM mail_messages WHERE run_id=? AND id=?",
+                params![run, parent],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .context("referenced message not found")
+        })
+        .transpose()?;
+    let sequence = max_sequence(tx, run)?
+        .checked_add(1)
+        .context("mail sequence overflow")?;
+    tx.execute(
+        "INSERT INTO mail_messages VALUES (?,?,?,?,?,?,?,?,?,?)",
+        params![
+            run,
+            id,
+            sequence,
+            outgoing.round,
+            outgoing.sender.id,
+            outgoing.sender.milestone,
+            outgoing.reply_to,
+            root,
+            at,
+            body
+        ],
+    )?;
+    save_person(tx, run, &outgoing.sender)?;
+    for (position, target) in outgoing.recipients.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO mail_deliveries VALUES (?,?,?,?,?,?,?,?,'queued',?,NULL,?)",
+            params![
+                run,
+                id,
+                position,
+                outgoing.round,
+                target.identity.id,
+                target.route().id,
+                target.identity.milestone,
+                target.route().milestone,
+                at,
+                serde_json::to_vec(target)?
+            ],
+        )?;
+        save_person(tx, run, &target.identity)?;
+        if let Some(relay) = &target.relay {
+            save_person(tx, run, relay)?;
+        }
+    }
+    Ok(true)
+}
+
+fn receipt(
+    tx: &Transaction,
+    run: &str,
+    message: &str,
+    recipient: &str,
+    state: DeliveryState,
+    turn: Option<&str>,
+    at: i64,
+) -> Result<bool> {
+    let update = match state {
+        DeliveryState::Queued => "state IN ('included','uncertain') AND turn IS ?5",
+        DeliveryState::Included => "state='queued'",
+        DeliveryState::Presented => "state IN ('queued','included','uncertain')",
+        DeliveryState::Acknowledged => "state IN ('queued','included','presented','uncertain')",
+        DeliveryState::Uncertain => "state='queued' OR (state='included' AND turn IS ?5)",
+        DeliveryState::Closed => "state='queued'",
+    };
+    let count = tx.execute(
+        &format!("UPDATE mail_deliveries SET state=?3, at=?4, turn=CASE WHEN ?3='queued' THEN NULL ELSE ?5 END
+            WHERE run_id=?1 AND message=?2 AND route=?6 AND ({update})"),
+        params![run,message,state.as_str(),at,turn,recipient],
+    )?;
+    Ok(count > 0)
+}
+
+fn close(
+    tx: &Transaction,
+    run: &str,
+    round: i64,
+    recipient: Option<&str>,
+    at: i64,
+) -> Result<bool> {
+    Ok(tx.execute(
+        "UPDATE mail_deliveries SET state='closed', at=?1
+         WHERE run_id=?2 AND round=?3 AND state='queued'
+         AND (?4 IS NULL OR route=?4 OR identity=?4)",
+        params![at, run, round, recipient],
+    )? > 0)
+}
+
+fn load_message(conn: &Connection, run: &str, id: &str) -> Result<Message> {
+    let (sequence, at, body, replies, parent) = conn.query_row(
+        "SELECT m.sequence, m.at, m.body,
+            (SELECT count(*) FROM mail_messages child WHERE child.run_id=m.run_id AND child.reply_to=m.id),
+            parent.body
+         FROM mail_messages m
+         LEFT JOIN mail_messages parent ON parent.run_id=m.run_id AND parent.id=m.reply_to
+         WHERE m.run_id=? AND m.id=?",
+        params![run,id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get::<_,Vec<u8>>(2)?, row.get(3)?, row.get::<_,Option<Vec<u8>>>(4)?)),
+    ).optional()?.context("message not found")?;
+    let outgoing: Outgoing = serde_json::from_slice(&body)?;
+    let reply_author = parent
+        .map(|body| serde_json::from_slice::<Outgoing>(&body).map(|parent| parent.sender))
+        .transpose()?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT body,state,at,turn FROM mail_deliveries WHERE run_id=? AND message=? ORDER BY position",
+    )?;
+    let mut rows = stmt.query(params![run, id])?;
+    let mut recipients = Vec::new();
+    while let Some(row) = rows.next()? {
+        let recipient: Recipient = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
+        recipients.push(Delivery {
+            identity: recipient.identity,
+            relay: recipient.relay,
+            state: serde_json::from_value(Value::String(row.get(1)?))?,
+            at: row.get(2)?,
+            turn: row.get(3)?,
+        });
+    }
+    Ok(Message {
+        id: id.to_owned(),
+        sequence,
+        at,
+        replies,
+        round: outgoing.round,
+        sender: outgoing.sender,
+        recipients,
+        kind: outgoing.kind,
+        text: outgoing.text,
+        reply_to: outgoing.reply_to,
+        reply_author,
+        source_turn: outgoing.source_turn,
+    })
+}
+
+fn inbox<'a>(
+    conn: &Connection,
+    recipient: &str,
+    page: InboxPage<'a>,
+    unread: bool,
+) -> Result<Vec<Message>> {
+    let states = if unread {
+        "state IN ('queued','included','presented','uncertain')"
+    } else {
+        "state='queued'"
+    };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT DISTINCT m.id, m.sequence FROM mail_deliveries d
+         JOIN mail_messages m ON m.run_id=d.run_id AND m.id=d.message
+         WHERE d.run_id=?1 AND d.route=?2 AND d.round=?3
+           AND m.sequence>?4 AND m.sequence<=?5 AND d.{states}
+         ORDER BY m.sequence LIMIT ?6",
+    ))?;
+    stmt.query_map(
+        params![
+            page.run,
+            recipient,
+            page.round,
+            page.after,
+            page.through,
+            page.limit.min(100)
+        ],
+        |row| row.get::<_, String>(0),
+    )?
+    .map(|row| load_message(conn, page.run, &row?))
+    .collect()
+}
+
+struct InboxPage<'a> {
+    run: &'a str,
+    round: i64,
+    after: i64,
+    through: i64,
+    limit: usize,
+}
+
+pub(super) fn linked_reply(
+    conn: &Connection,
+    run: &str,
+    id: &str,
+    sender_address: &str,
+) -> Result<Option<(String, String)>> {
+    Ok(conn.query_row(
+            "SELECT reply.id, json_extract(cast(reply.body as text),'$.text') FROM mail_messages reply
+             JOIN mail_messages original ON original.run_id=reply.run_id AND original.id=reply.reply_to
+             JOIN mail_deliveries d ON d.run_id=reply.run_id AND d.message=reply.id AND d.route=original.sender
+             WHERE original.run_id=?1 AND original.id=?2 AND reply.sender=?3
+               AND json_extract(cast(reply.body as text),'$.kind')='reply'
+             ORDER BY reply.sequence LIMIT 1",
+            params![run, id, sender_address],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+}
+
+impl Store {
+    pub fn mail_message(&self, run: &str, id: &str) -> Result<Message> {
+        load_message(&self.lock()?.conn, run, id)
+    }
+
+    pub fn mail_max_sequence(&self, run: &str) -> Result<i64> {
+        max_sequence(&self.lock()?.conn, run)
+    }
+
+    pub fn mail_reply(&self, run: &str, id: &str, sender_address: &str) -> Result<Option<String>> {
+        Ok(linked_reply(&self.lock()?.conn, run, id, sender_address)?.map(|(id, _)| id))
+    }
+
+    pub fn mail_pending(
+        &self,
+        run: &str,
+        recipient: &str,
+        round: i64,
+        limit: usize,
+    ) -> Result<Vec<Message>> {
+        inbox(
+            &self.lock()?.conn,
+            recipient,
+            InboxPage {
+                run,
+                round,
+                after: 0,
+                through: i64::MAX,
+                limit,
+            },
+            false,
+        )
+    }
+
+    pub fn mail_unread(
+        &self,
+        run: &str,
+        recipient: &str,
+        round: i64,
+        after: i64,
+        through: i64,
+        limit: usize,
+    ) -> Result<Vec<Message>> {
+        inbox(
+            &self.lock()?.conn,
+            recipient,
+            InboxPage {
+                run,
+                round,
+                after,
+                through,
+                limit,
+            },
+            true,
+        )
+    }
+
+    pub fn mail_wake_ids(
+        &self,
+        run: &str,
+        recipient: &str,
+        round: i64,
+        known: &[&str],
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let db = self.lock()?;
+        let mut stmt = db.conn.prepare_cached(
+            "SELECT DISTINCT m.id, m.sequence FROM mail_deliveries d
+             JOIN mail_messages m ON m.run_id=d.run_id AND m.id=d.message
+             WHERE d.run_id=?1 AND d.route=?2 AND d.round=?3 AND d.state='queued'
+               AND m.id NOT IN (SELECT value FROM json_each(?4))
+             ORDER BY m.sequence LIMIT ?5",
+        )?;
+        Ok(stmt
+            .query_map(
+                params![run, recipient, round, serde_json::to_string(known)?, limit],
+                |row| row.get(0),
+            )?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn mail_pending_runs(&self) -> Result<Vec<String>> {
+        let db = self.lock()?;
+        let mut stmt = db.conn.prepare_cached(
+            "SELECT DISTINCT d.run_id FROM mail_deliveries d JOIN runs r ON r.id=d.run_id
+             WHERE d.state='queued' AND json_extract(r.body,'$.state') NOT IN ('landed','stopped')
+             ORDER BY d.run_id",
+        )?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct Filter {
+    participant: Option<String>,
+    milestone: Option<String>,
+    round: Option<i64>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Cursor {
+    run: String,
+    thread: Option<String>,
+    filter: Filter,
+    through: i64,
+    before: i64,
+}
+
+#[derive(Default)]
+struct Query {
+    filter: Filter,
+    before: Option<String>,
+    ids: Vec<String>,
+}
+
+fn query(raw: &str) -> Result<Query> {
+    let mut result = Query::default();
+    for (key, value) in
+        url::form_urlencoded::parse(raw.as_bytes()).filter(|(_, value)| !value.is_empty())
+    {
+        ensure!(value.len() <= 8192, "invalid message query");
+        match key.as_ref() {
+            "participant" => result.filter.participant = Some(value.into_owned()),
+            "milestone" => result.filter.milestone = Some(value.into_owned()),
+            "round" => result.filter.round = Some(value.parse().context("invalid message round")?),
+            "before" => result.before = Some(value.into_owned()),
+            "ids" => result.ids.extend(value.split(',').map(str::to_owned)),
+            "id" => result.ids.push(value.into_owned()),
+            _ => (),
+        }
+    }
+    ensure!(result.ids.len() <= 100, "select up to 100 messages");
+    ensure!(
+        result.ids.is_empty() || result.before.is_none(),
+        "message IDs cannot use a history cursor"
+    );
+    Ok(result)
+}
+
+fn revision(conn: &Connection, run: &str) -> Result<i64> {
+    conn.query_row(
+        "SELECT coalesce(json_extract(body,'$.mail_revision'),0) FROM runs WHERE id=?",
+        [run],
+        |row| row.get(0),
+    )
+    .optional()?
+    .context("run not found")
+}
+
+fn thread_root(conn: &Connection, run: &str, id: &str) -> Result<String> {
+    conn.query_row(
+        "SELECT coalesce(root,id) FROM mail_messages WHERE run_id=? AND id=?",
+        params![run, id],
+        |row| row.get(0),
+    )
+    .optional()?
+    .context("message not found")
+}
+
+const PAGE_SIZE: usize = 30;
+
+impl Store {
+    pub fn mail_history(&self, run: &str, raw_query: &str, thread: Option<&str>) -> Result<Value> {
+        let query = query(raw_query)?;
+        let db = self.lock()?;
+        let conn = &db.conn;
+        let revision = revision(conn, run)?;
+        let root_id = thread.map(|id| thread_root(conn, run, id)).transpose()?;
+        if !query.ids.is_empty() {
+            ensure!(
+                thread.is_none(),
+                "use the message list to look up multiple IDs"
+            );
+            let messages = query
+                .ids
+                .iter()
+                .map(|id| load_message(conn, run, id))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(
+                json!({"messages":messages,"revision":revision,"next":null,"participants":[]}),
+            );
+        }
+
+        let first_page = query.before.is_none();
+        let cursor = match query.before {
+            Some(token) => {
+                let cursor: Cursor = serde_json::from_slice(
+                    &URL_SAFE_NO_PAD
+                        .decode(token)
+                        .context("invalid message cursor")?,
+                )
+                .context("invalid message cursor")?;
+                ensure!(
+                    cursor.run == run
+                        && cursor.thread == root_id
+                        && cursor.filter == query.filter
+                        && cursor.before > 0
+                        && cursor.before <= cursor.through,
+                    "message cursor does not match the requested history"
+                );
+                cursor
+            }
+            None => Cursor {
+                run: run.to_owned(),
+                thread: root_id.clone(),
+                filter: query.filter,
+                through: max_sequence(conn, run)?,
+                before: i64::MAX,
+            },
+        };
+        let mut stmt = conn.prepare_cached(
+            "SELECT m.id FROM mail_messages m
+             WHERE m.run_id=?1 AND m.sequence<=?2 AND m.sequence<?3
+               AND (?4 IS NULL OR m.root=?4)
+               AND (?5 IS NULL OR m.round=?5)
+               AND (?6 IS NULL OR m.sender=?6 OR EXISTS (
+                 SELECT 1 FROM mail_deliveries d WHERE d.run_id=m.run_id AND d.message=m.id
+                   AND (d.identity=?6 OR d.route=?6)
+               ))
+               AND (?7 IS NULL OR m.sender_milestone=?7 OR EXISTS (
+                 SELECT 1 FROM mail_deliveries d WHERE d.run_id=m.run_id AND d.message=m.id
+                   AND (d.milestone=?7 OR d.route_milestone=?7)
+               ))
+             ORDER BY m.sequence DESC LIMIT ?8",
+        )?;
+        let mut messages = stmt
+            .query_map(
+                params![
+                    run,
+                    cursor.through,
+                    cursor.before,
+                    root_id,
+                    cursor.filter.round,
+                    cursor.filter.participant,
+                    cursor.filter.milestone,
+                    PAGE_SIZE + 1
+                ],
+                |row| row.get::<_, String>(0),
+            )?
+            .map(|row| load_message(conn, run, &row?))
+            .collect::<Result<Vec<_>>>()?;
+        let mut next = None;
+        if messages.len() > PAGE_SIZE {
+            messages.pop();
+            if let Some(last) = messages.last() {
+                next = Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Cursor {
+                    before: last.sequence,
+                    ..cursor
+                })?));
+            }
+        }
+        let mut participants = Vec::new();
+        if first_page && thread.is_none() {
+            let mut people =
+                conn.prepare_cached("SELECT body FROM mail_people WHERE run_id=? ORDER BY id")?;
+            for row in people.query_map([run], |row| row.get::<_, Vec<u8>>(0))? {
+                participants.push(serde_json::from_slice::<Identity>(&row?)?);
+            }
+        }
+        let mut page = json!({"messages":messages,"revision":revision,"next":next,"participants":participants});
+        if let Some(root) = root_id {
+            page["root"] = serde_json::to_value(load_message(conn, run, &root)?)?;
+        }
+        Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(id: &str, milestone: Option<&str>) -> Identity {
+        Identity {
+            id: id.into(),
+            name: id.into(),
+            milestone: milestone.map(str::to_owned),
+            parent: None,
+        }
+    }
+
+    fn destination(id: &str, milestone: Option<&str>) -> Recipient {
+        Recipient {
+            identity: person(id, milestone),
+            relay: None,
+        }
+    }
+
+    fn outgoing(key: &str) -> Outgoing {
+        Outgoing {
+            key: key.into(),
+            round: 2,
+            sender: person("coordinator", None),
+            recipients: vec![
+                destination("api-worker", Some("api")),
+                destination("test-worker", Some("tests")),
+                Recipient {
+                    identity: Identity {
+                        parent: Some("ui-worker".into()),
+                        ..person("native-child:inspect", Some("ui"))
+                    },
+                    relay: Some(person("ui-worker", Some("ui"))),
+                },
+            ],
+            kind: Kind::Decision,
+            text: format!("Decision {key}"),
+            reply_to: None,
+            source_turn: None,
+        }
+    }
+
+    fn saved_run(store: &Store, id: &str) -> Result<Value> {
+        let mut run = json!({"id":id,"state":"working","round":2,"project":"repo"});
+        store.save(&mut run, "started", &[])?;
+        Ok(run)
+    }
+
+    #[test]
+    fn send_retry_is_durable_and_bundled_with_run_updates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut run = saved_run(&store, "demo")?;
+        let outgoing = outgoing("decision");
+        let id = outgoing.id();
+        let bad_case = json!({"id":"checks","revision":3});
+        assert!(
+            store
+                .save_with_mail(
+                    &mut run,
+                    "bad",
+                    &[bad_case],
+                    &[Change::Send(outgoing.clone())]
+                )
+                .is_err()
+        );
+        assert_eq!(store.mail_max_sequence("demo")?, 0);
+        assert_eq!(store.snapshot()?["cursor"], 1);
+
+        store.save_with_mail(&mut run, "send", &[], &[Change::Send(outgoing.clone())])?;
+        assert_eq!(run["mail_revision"], 1);
+        drop(store);
+        let store = Store::open(dir.path())?;
+        let mut run = store.get("demo")?;
+        store.save_with_mail(&mut run, "retry", &[], &[Change::Send(outgoing.clone())])?;
+        assert_eq!(run["mail_revision"], 1);
+        let mut altered = outgoing.clone();
+        altered.text.push_str(" different content");
+        assert!(
+            store
+                .save_with_mail(&mut run, "retry", &[], &[Change::Send(altered)])
+                .is_err()
+        );
+        assert_eq!(store.mail_message("demo", &id)?.recipients.len(), 3);
+        assert_eq!(store.mail_max_sequence("demo")?, 1);
+
+        let mut run = saved_run(&store, "different-run")?;
+        assert!(store.mail_message("different-run", &id).is_err());
+        store.save_with_mail(&mut run, "send", &[], &[Change::Send(outgoing)])?;
+        assert_eq!(store.mail_max_sequence("different-run")?, 1);
+        let mut first = store.get("demo")?;
+        first["state"] = json!("stopped");
+        store.save(&mut first, "stopped", &[])?;
+        store.delete("demo", first["revision"].as_i64().unwrap())?;
+        let db = store.lock()?;
+        for table in ["mail_messages", "mail_people", "mail_deliveries"] {
+            assert_eq!(
+                db.conn.query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE run_id='demo'"),
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                0
+            );
+        }
+        assert_eq!(max_sequence(&db.conn, "different-run")?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn delivery_tracks_actual_relay_and_uncertain_attempts_without_resending() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut run = saved_run(&store, "demo")?;
+        let outgoing = outgoing("decision");
+        let id = outgoing.id();
+        store.save_with_mail(&mut run, "send", &[], &[Change::Send(outgoing)])?;
+        assert_eq!(store.mail_pending_runs()?, ["demo"]);
+        assert!(
+            store
+                .mail_pending("demo", "native-child:inspect", 2, 10)?
+                .is_empty()
+        );
+        assert_eq!(store.mail_pending("demo", "ui-worker", 2, 10)?[0].id, id);
+
+        let receipt = |to: &str, state, turn: &str| Change::Receipt {
+            message: id.clone(),
+            recipient: to.into(),
+            state,
+            turn: Some(turn.into()),
+        };
+        store.save_with_mail(
+            &mut run,
+            "receipts",
+            &[],
+            &[
+                receipt(
+                    "native-child:inspect",
+                    DeliveryState::Acknowledged,
+                    "child-turn",
+                ),
+                receipt("api-worker", DeliveryState::Uncertain, "api-turn"),
+                receipt("ui-worker", DeliveryState::Presented, "ui-turn"),
+            ],
+        )?;
+        assert!(store.mail_pending("demo", "api-worker", 2, 10)?.is_empty());
+        assert_eq!(
+            store.mail_unread("demo", "api-worker", 2, 0, 1, 10)?[0].id,
+            id
+        );
+        assert!(
+            store
+                .mail_unread("demo", "api-worker", 2, 1, 1, 10)?
+                .is_empty()
+        );
+        store.save_with_mail(
+            &mut run,
+            "stale receipt",
+            &[],
+            &[receipt("api-worker", DeliveryState::Queued, "wrong-turn")],
+        )?;
+        assert!(store.mail_pending("demo", "api-worker", 2, 10)?.is_empty());
+        let recipients = store.mail_message("demo", &id)?.recipients;
+        assert_eq!(recipients[1].state, DeliveryState::Queued);
+        assert_eq!(recipients[2].state, DeliveryState::Presented);
+        assert_eq!(recipients[2].relay.as_ref().unwrap().id, "ui-worker");
+
+        store.save_with_mail(
+            &mut run,
+            "ack and close",
+            &[],
+            &[
+                receipt("ui-worker", DeliveryState::Acknowledged, "ui-turn"),
+                receipt("api-worker", DeliveryState::Presented, "resumed-turn"),
+                Change::CloseRound { round: 2 },
+            ],
+        )?;
+        assert_eq!(run["mail_revision"], 3);
+        let recipients = store.mail_message("demo", &id)?.recipients;
+        assert_eq!(recipients[0].state, DeliveryState::Presented);
+        assert_eq!(recipients[0].turn.as_deref(), Some("resumed-turn"));
+        assert_eq!(recipients[1].state, DeliveryState::Closed);
+        assert_eq!(recipients[2].state, DeliveryState::Acknowledged);
+        assert!(store.mail_pending_runs()?.is_empty());
+        assert!(
+            store
+                .mail_unread("demo", "ui-worker", 2, 0, 1, 10)?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn history_is_scoped_paged_and_read_only_when_replies_and_receipts_change() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut run = saved_run(&store, "demo")?;
+        let original = outgoing("first");
+        let id = original.id();
+        let mut changes = vec![Change::Send(original)];
+        for n in 0..PAGE_SIZE {
+            changes.push(Change::Send(outgoing(&n.to_string())));
+        }
+        store.save_with_mail(&mut run, "page setup", &[], &changes)?;
+        let first = store.mail_history("demo", "participant=ui-worker&round=2", None)?;
+        assert_eq!(first["messages"].as_array().unwrap().len(), PAGE_SIZE);
+        assert_eq!(first["participants"].as_array().unwrap().len(), 5);
+        let next = first["next"].as_str().unwrap();
+        assert!(
+            store
+                .mail_history("demo", &format!("before={next}"), None)
+                .is_err()
+        );
+
+        let reply = Outgoing {
+            key: "reply".into(),
+            sender: person("ui-worker", Some("ui")),
+            recipients: vec![destination("coordinator", None)],
+            text: "Got it.".into(),
+            kind: Kind::Reply,
+            reply_to: Some(id.clone()),
+            ..outgoing("unused")
+        };
+        let reply_id = reply.id();
+        store.save_with_mail(
+            &mut run,
+            "reply",
+            &[],
+            &[
+                Change::Send(reply),
+                Change::Receipt {
+                    message: id.clone(),
+                    recipient: "ui-worker".into(),
+                    state: DeliveryState::Acknowledged,
+                    turn: Some("ui-turn".into()),
+                },
+            ],
+        )?;
+        let cursor = store.snapshot()?["cursor"].clone();
+        let second = store.mail_history(
+            "demo",
+            &format!("participant=ui-worker&round=2&before={next}"),
+            None,
+        )?;
+        assert_eq!(second["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(second["messages"][0]["id"], id);
+        assert_eq!(second["messages"][0]["replies"], 1);
+        assert_eq!(
+            second["messages"][0]["recipients"][2]["state"],
+            "acknowledged"
+        );
+        assert_eq!(second["revision"], 2);
+        assert!(second["next"].is_null());
+
+        let thread = store.mail_history("demo", "", Some(&reply_id))?;
+        assert_eq!(thread["root"]["id"], id);
+        assert_eq!(thread["messages"][0]["id"], reply_id);
+        assert_eq!(thread["messages"][0]["reply_author"]["name"], "coordinator");
+        assert_eq!(store.mail_reply("demo", &id, "ui-worker")?, Some(reply_id));
+        assert!(store.mail_reply("demo", &id, "test-worker")?.is_none());
+        assert_eq!(store.snapshot()?["cursor"], cursor);
+        Ok(())
+    }
+}

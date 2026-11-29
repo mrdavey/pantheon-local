@@ -26,6 +26,8 @@ pub enum Once {
     DestinationsFailure,
     DestinationsSuccess,
     EvidenceFailure,
+    ProjectCasesFailure,
+    MailFailure,
     SnapshotRace,
     CombinationRace,
 }
@@ -42,6 +44,13 @@ struct Control {
     pending: Vec<Once>,
     cursor: Option<i64>,
     first_poll: Option<i64>,
+    mail: Option<MailFixture>,
+}
+struct MailFixture {
+    path: String,
+    revision: usize,
+    question: Value,
+    answer: Value,
 }
 pub struct Proxy {
     pub url: String,
@@ -82,6 +91,16 @@ impl Proxy {
     }
     pub fn inject(&self, once: Once) {
         self.control.lock().unwrap().pending.push(once);
+    }
+    pub fn mail(&self, run: &str, question: Value, reply: Value) {
+        let mut control = self.control.lock().unwrap();
+        let revision = control.mail.as_ref().map_or(1, |mail| mail.revision + 1);
+        control.mail = Some(MailFixture {
+            path: format!("/api{run}/messages"),
+            revision,
+            question,
+            answer: reply,
+        });
     }
     pub fn cursor_checked(&self) -> Option<bool> {
         let c = self.control.lock().unwrap();
@@ -135,7 +154,9 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
                 Once::DestinationsFailure | Once::DestinationsSuccess => {
                     path == "/api/destinations"
                 }
+                Once::ProjectCasesFailure => path.ends_with("/cases"),
                 Once::EvidenceFailure => path.contains("/evidence/"),
+                Once::MailFailure => path.ends_with("/messages"),
                 Once::CombinationRace => parts.method == "POST" && cmd["kind"] == "combine",
             })
             .map(|i| control.pending.remove(i))
@@ -158,6 +179,8 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
             | Once::LogFailure
             | Once::SnapshotFailure
             | Once::EvidenceFailure
+            | Once::ProjectCasesFailure
+            | Once::MailFailure
             | Once::DestinationsFailure,
         ) => {
             return Ok(reply(
@@ -169,6 +192,22 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
             return Ok(reply(StatusCode::OK, json!(["test-staging"])));
         }
         _ => (),
+    }
+    {
+        let control = st.control.lock().unwrap();
+        if let Some(mail) = &control.mail
+            && let Some(suffix) = path.strip_prefix(&mail.path)
+        {
+            let result = if parts.method != "GET" {
+                reply(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    json!({"error":"Mailbox fixture is read-only"}),
+                )
+            } else {
+                mail_read(&reply, suffix, parts.uri.query().unwrap_or_default(), mail)
+            };
+            return Ok(result);
+        }
     }
     let inject_chat = |path: String, text: &'static str| {
         let st = st.clone();
@@ -206,6 +245,20 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
     let code = res.status();
     let headers = res.headers().clone();
     let body = res.bytes().await?;
+    if path == "/api/events" && code.is_success() {
+        let control = st.control.lock().unwrap();
+        if let Some(mail) = &control.mail {
+            let mut events: Vec<Value> = serde_json::from_slice(&body)?;
+            for event in &mut events {
+                if let Some(run) = event["run"]["id"].as_str()
+                    && mail.path == format!("/api/runs/{run}/messages")
+                {
+                    event["run"]["mail_revision"] = json!(mail.revision);
+                }
+            }
+            return Ok(reply(code, json!(events)));
+        }
+    }
     if matches!(injection, Some(Once::SnapshotRace | Once::MissingGit)) {
         let mut data: Value = serde_json::from_slice(&body)?;
         if injection == Some(Once::MissingGit) {
@@ -237,4 +290,75 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
         }
     }
     Ok(reply.body(Body::from(body))?)
+}
+
+fn mail_read(
+    respond: &impl Fn(StatusCode, Value) -> Response,
+    path: &str,
+    query: &str,
+    mail: &MailFixture,
+) -> Response {
+    let MailFixture {
+        question,
+        answer,
+        revision,
+        ..
+    } = mail;
+    let query =
+        url::form_urlencoded::parse(query.as_bytes()).collect::<std::collections::BTreeMap<_, _>>();
+    if path.is_empty() {
+        let mut messages = vec![answer, question];
+        if let Some(ids) = query.get("ids") {
+            messages.retain(|item| ids.split(',').any(|id| item["id"] == id));
+            return respond(
+                StatusCode::OK,
+                json!({"messages":messages,"next":null,"revision":revision}),
+            );
+        }
+        for (field, identity_field) in [("participant", "id"), ("milestone", "milestone")] {
+            if let Some(filter) = query.get(field) {
+                messages.retain(|item| {
+                    let identities = std::iter::once(&item["sender"]).chain(
+                        item["recipients"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|recipient| &recipient["identity"]),
+                    );
+                    identities
+                        .filter_map(|identity| identity[identity_field].as_str())
+                        .any(|id| id == filter.as_ref())
+                });
+            }
+        }
+        let next = if query.contains_key("before") {
+            messages = messages.into_iter().skip(1).collect();
+            None
+        } else if messages.len() > 1 {
+            messages.truncate(1);
+            Some("older")
+        } else {
+            None
+        };
+        return respond(
+            StatusCode::OK,
+            json!({"messages":messages,"next":next,"revision":revision,
+            "participants":[question["sender"], answer["sender"],answer["recipients"][1]["identity"],answer["recipients"][2]["identity"]]}),
+        );
+    }
+    let id = path.trim_start_matches('/').trim_end_matches("/thread");
+    let selected = [question, answer].into_iter().find(|item| item["id"] == id);
+    match selected {
+        Some(_) if path.ends_with("/thread") => respond(
+            StatusCode::OK,
+            json!({
+            "messages":[answer],"root":question,"revision":revision,"next":null,"participants":[]
+            }),
+        ),
+        Some(item) => respond(StatusCode::OK, item.clone()),
+        None => respond(
+            StatusCode::NOT_FOUND,
+            json!({"error":"Message unavailable."}),
+        ),
+    }
 }

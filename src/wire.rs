@@ -73,19 +73,24 @@ request!(Task{
     state:String,workspace:String,base:String,commit:String,session:String,question:String,reply:String,
     finding:String,repair_base:String,notes:Vec<String>
 });
-request!(Plan{title:String,tasks:Vec<Task>,recipe:Recipe,question:String});
+request!(Plan{title:String,tasks:Vec<Task>,recipe:Recipe,question:String,read_ids:Vec<String>});
 request!(Worker {
     status: String,
     files: Vec<String>,
     commit: String,
     message: String,
-    recipient: String
+    recipient: String,
+    read_ids: Vec<String>,
+    reviewed_decisions: i64,
+    messages: Vec<WorkerMail>
 });
+request!(WorkerMail{id:String,to:Vec<String>,kind:String,text:String,reply_to:String});
 request!(Repair {
     task: String,
-    instruction: String
+    instruction: String,
+    read_ids: Vec<String>
 });
-request!(Chat{title:String,reply:String,tasks:Vec<Task>,checks:Vec<Vec<String>>});
+request!(Chat{title:String,reply:String,tasks:Vec<Task>,checks:Vec<Vec<String>>,read_ids:Vec<String>,messages:Vec<Action>});
 request!(ObservationCase {
     id: String,
     revision: i64,
@@ -101,8 +106,8 @@ request!(ObservationCase {
 request!(Question{id:String,text:String,source:String,tasks:Vec<String>,choices:Vec<String>,
     blocking:bool,answer:String,state:String,revision:i64});
 request!(Action{id:String,kind:String,r#ref:String,replacement:String,text:String,case:ObservationCase,
-    question:Question,recipe:Recipe,tasks:Vec<Task>});
-request!(Observer{actions:Vec<Action>});
+    question:Question,recipe:Recipe,tasks:Vec<Task>,to:Vec<String>,required:bool});
+request!(Observer{actions:Vec<Action>,read_ids:Vec<String>});
 
 pub fn validate_outcome(value: &Value, role: &str) -> Result<()> {
     match role {
@@ -151,6 +156,13 @@ pub fn validate(value: &Value, schema: &str) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn mailbox_receipts_are_accepted_for_every_mail_enabled_role() -> Result<()> {
+        for role in ["worker", "chat", "plan", "repair", "observer"] {
+            validate_outcome(&json!({"read_ids":["message"]}), role)?;
+        }
+        Ok(())
+    }
     #[test]
     fn rejects_unknown_nested_fields_and_wrong_types() {
         assert!(validate(&json!({"workers":"codex"}), "start").is_err());

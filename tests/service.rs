@@ -263,6 +263,89 @@ fn new_project_import_commits_only_the_validated_literal_selection() -> Result<(
 }
 
 #[test]
+fn first_import_keeps_the_commit_if_index_sync_fails() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("home");
+    let hooks = home.join("hooks");
+    fs::create_dir_all(&hooks)?;
+    fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[user]\nname = Fixture\nemail = test@example.invalid\n[core]\nhooksPath = {}\n",
+            hooks.display()
+        ),
+    )?;
+    let hook = hooks.join("post-commit");
+    fs::write(&hook, "#!/bin/sh\ntouch .git/index.lock\n")?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    let svc = common::Service::with_env(tmp.path(), [("HOME".into(), home)].into())?;
+    let folder = tmp.path().join("notes");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("first.txt"), "first version")?;
+    let mut input = serde_json::json!({"path":folder,"prompt":"Review notes","coordinator":"first","workers":["writer"],"initial_files":["first.txt"]});
+    let error = svc.post("/runs", &input).unwrap_err().to_string();
+    assert!(error.contains("index.lock"), "{error}");
+    assert_eq!(
+        common::git(&folder, &["show", "HEAD:first.txt"])?,
+        "first version"
+    );
+    fs::remove_file(folder.join(".git/index.lock"))?;
+    common::git(&folder, &["reset", "--quiet", "HEAD", "--", "first.txt"])?;
+    input.as_object_mut().unwrap().remove("initial_files");
+    let run = svc.post("/runs", &input)?;
+    assert_eq!(
+        run["repo"]["Head"],
+        common::git(&folder, &["rev-parse", "HEAD"])?
+    );
+    Ok(())
+}
+
+#[test]
+fn subproject_plan_lists_selected_files_and_inherits_committed_guidance() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let repo = common::repo(&tmp.path().join("mono"))?;
+    let app = repo.join("apps/notes[2]");
+    fs::create_dir_all(&app)?;
+    for (path, text) in [
+        ("AGENTS.md", "Root convention"),
+        ("apps/AGENTS.md", "Apps convention"),
+        ("apps/notes[2]/AGENTS.md", "Notes convention"),
+        ("apps/notes[2]/src.txt", "selected project"),
+        ("apps/notes2.txt", "sibling project"),
+    ] {
+        fs::write(repo.join(path), text)?;
+    }
+    common::git(&repo, &["add", "."])?;
+    common::git(&repo, &["commit", "-m", "Seed projects"])?;
+    fs::write(repo.join("AGENTS.md"), "Uncommitted convention")?;
+    let svc = common::Service::new(tmp.path())?;
+    let run = svc.post("/runs", &serde_json::json!({"path":app,"prompt":"Review notes","coordinator":"first","workers":["writer"]}))?;
+    let url = common::run_path(&run)?;
+    let turn = common::until(common::TIMEOUT, || {
+        Ok(common::rows(&svc.get(&url)?["turns"])
+            .iter()
+            .find(|t| t["role"] == "plan")
+            .cloned())
+    })?;
+    let file = svc
+        .state
+        .join("runs")
+        .join(run["id"].as_str().unwrap())
+        .join("turns")
+        .join(turn["id"].as_str().unwrap())
+        .join("job.json");
+    let job: Value = serde_json::from_slice(&fs::read(file)?)?;
+    let prompt = job["request"]["prompt"].as_str().context("plan prompt")?;
+    assert!(prompt.contains("apps/notes[2]/src.txt"));
+    assert!(!prompt.contains("apps/notes2.txt"));
+    for convention in ["Root convention", "Apps convention", "Notes convention"] {
+        assert!(prompt.contains(convention), "{convention} missing");
+    }
+    assert!(!prompt.contains("Uncommitted convention"));
+    Ok(())
+}
+
+#[test]
 fn notifies_cli_and_workbench_when_a_newer_release_is_available() -> Result<()> {
     use std::{
         io::{BufRead, BufReader, Write},

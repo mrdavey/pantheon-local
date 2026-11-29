@@ -5,6 +5,12 @@ pub(super) fn respond(prompt: &str, ctx: &Value) -> Result<Value> {
     let build = |tasks: Vec<Value>, files: &[&str]| -> Result<Value> {
         Ok(json!({"tasks":tasks,"recipe":{"checks":[check(files)?]}}))
     };
+    if prompt.contains("Qualify live agent messaging") {
+        return Ok(json!({
+            "tasks":[task("live-mail","Write the coordinator's live verification phrase.","codex",json!({"paths":["proof.txt"]}))],
+            "recipe":{"checks":[["test","-s","proof.txt"]]}
+        }));
+    }
     if prompt.contains("Find and fix bugs in the landed implementation.") {
         return build(
             vec![

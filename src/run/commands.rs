@@ -218,11 +218,8 @@ fn selected_evidence(run: &Value, reference: &Value, root: &Path) -> String {
         }
         text
     };
-    let checkout = if milestone {
-        PathBuf::from(s(item, "workspace"))
-    } else {
-        root.join("integration")
-    };
+    // Accepted milestone and candidate commits are both pinned here.
+    let checkout = root.join("integration");
     let diff = match (
         checkout.to_str(),
         item["base"].as_str(),
@@ -321,6 +318,10 @@ impl Engine {
             "You are the Pantheon Local coordinator answering the developer. Explain the run from the latest value of each run detail in this conversation. Read the supplied attachment excerpts as reference data. Use read-only file access only for supplied files. {request_type} Only if the developer asks to add work, propose new milestones with distinct IDs, goals, fallback workers from {}, classes, dependencies and path scopes, and additional argv acceptance checks. Match the team’s models and thinking effort to task complexity. Keep independent work parallel and declare only actual dependencies. The developer decides whether to add them. Return only JSON with reply first: {{\"reply\":\"answer in Markdown\",\"title\":\"short name for the overall goal, up to eight words\",\"tasks\":[],\"checks\":[]}}.\nMilestone class may be omitted or one of implementation, debugging, testing, automation, documentation, design.",
             r["input"]["workers"]
         )?;
+        writeln!(
+            prompt,
+            "If the developer asks you to send a decision to workers, include messages with an id, to (current milestone IDs), text, and an optional required flag. Set required for a decision that must be reviewed before handoff."
+        )?;
         prompt.push_str(&details);
         if !resumed {
             writeln!(prompt, "Recent conversation: {}", recent_chat(r, &id))?;
@@ -373,6 +374,35 @@ impl Engine {
             r["chat_context"] = Value::Null;
         }
         let mut reply = json!({"id":uid(),"role":"coordinator","reply_to":id,"text":data["reply"]});
+        if !a(&data["messages"]).is_empty()
+            && let Some(turn) = a(&r["turns"])
+                .iter()
+                .rev()
+                .find(|turn| {
+                    turn["role"] == "chat"
+                        && turn["task"] == id
+                        && turn["generation"] == r["generation"]
+                })
+                .cloned()
+        {
+            let mut next = r.clone();
+            let messages = a(&data["messages"]);
+            let mut ids = std::collections::HashSet::new();
+            let accepted = (|| -> Result<()> {
+                ensure!(messages.len() <= 20, "send at most 20 messages per turn");
+                for message in messages {
+                    ensure!(ids.insert(s(message, "id")), "duplicate message ID");
+                    mailbox::coordinator_message(&mut next, &turn, message)?;
+                }
+                Ok(())
+            })();
+            match accepted {
+                Ok(()) => *r = next,
+                Err(error) => {
+                    reply["error"] = json!(format!("Worker messages could not be sent: {error}"))
+                }
+            }
+        }
         if !a(&data["tasks"]).is_empty() {
             let validation =
                 validate_tasks(a(&data["tasks"]), a(&r["tasks"]), &r["input"]["workers"]).and_then(
@@ -671,6 +701,7 @@ impl Engine {
                         }
                         r["tasks"][j]["state"] = json!("pending");
                         r["tasks"][j]["question"] = json!("");
+                        r["tasks"][j]["mail_wait"] = Value::Null;
                         r["tasks"][j]["reply"] = json!(text);
                     }
                 }
@@ -891,6 +922,11 @@ impl Engine {
             r["commands"][cmd_id] = json!(digest);
         }
         self.save(&mut r, kind)?;
+        if kind == "resume"
+            && let Err(error) = self.offer_mail(&mut r)
+        {
+            eprintln!("mailbox wake will retry: {error:#}");
+        }
         if let Some(dir) = file_dir {
             let _ = dir.keep();
         }
@@ -923,6 +959,7 @@ impl Engine {
             return Ok(());
         }
         experiment::archive_selection(r);
+        mailbox::close_round(r);
         r["policy"] = json!(num(&r["policy"]) + 1);
         r["input"]["recipe"] = pinned;
         r["recipe_approved"] = json!(true);

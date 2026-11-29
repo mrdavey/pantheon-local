@@ -224,7 +224,13 @@ pub fn serve(dir: &Path, listen: &str, browser: bool) -> Result<()> {
     });
     let worker = state.clone();
     let scheduler = thread::spawn(move || {
+        let mut mailbox_check = crate::run::mailbox::MailboxCheck::default();
         while !worker.shutdown.load(Ordering::Acquire) {
+            if mailbox_check.due(std::time::Instant::now(), std::time::SystemTime::now())
+                && let Err(err) = worker.mutate(Engine::check_mailboxes)
+            {
+                let _ = notices.send(crate::launch::Notice::Message(format!("Mailbox: {err:#}")));
+            }
             if let Err(err) = worker.mutate(Engine::tick) {
                 let _ = notices.send(crate::launch::Notice::Message(format!(
                     "Scheduler: {err:#}"
@@ -296,7 +302,44 @@ async fn handle(State(state): State<Arc<Local>>, req: Request) -> Response {
     let path = uri.path().to_owned();
     let api = path.starts_with("/api/");
     let method = req.method().clone();
-    let mut response = if api {
+    let mut response = if let Some(route) = path.strip_prefix("/api/agent-mail/") {
+        if method != Method::POST || req.headers().contains_key(header::ORIGIN) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let Some((run, turn)) = route.split_once('/') else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Some(token) = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| token.len() == 64)
+        else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        let (run, turn, token) = (run.to_owned(), turn.to_owned(), token.to_owned());
+        let body =
+            match tokio::time::timeout(Duration::from_secs(5), to_bytes(req.into_body(), 32768))
+                .await
+            {
+                Ok(Ok(body)) => body,
+                _ => return StatusCode::BAD_REQUEST.into_response(),
+            };
+        match tokio::task::spawn_blocking(move || {
+            state.mutate(|engine| engine.agent_mail(&run, &turn, &token, &body))
+        })
+        .await
+        {
+            Ok(Ok(value)) => axum::Json(value).into_response(),
+            Ok(Err(error)) => (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error":error.to_string()})),
+            )
+                .into_response(),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    } else if api {
         if req
             .headers()
             .get(header::ORIGIN)
@@ -344,10 +387,12 @@ async fn handle(State(state): State<Arc<Local>>, req: Request) -> Response {
                 Ok(Ok(value)) => axum::Json(value).into_response(),
                 Ok(Err(err)) => {
                     let msg = err.to_string();
-                    let status = if msg == "the run changed; review its current state and retry" {
-                        StatusCode::CONFLICT
-                    } else {
-                        StatusCode::BAD_REQUEST
+                    let status = match msg.as_str() {
+                        "the run changed; review its current state and retry" => {
+                            StatusCode::CONFLICT
+                        }
+                        "message not found" => StatusCode::NOT_FOUND,
+                        _ => StatusCode::BAD_REQUEST,
                     };
                     (status, axum::Json(json!({"error":msg}))).into_response()
                 }
@@ -531,6 +576,13 @@ impl Local {
                 .map(experiment::public)
                 .collect()),
             ("GET", ["runs", id]) => Ok(experiment::public(self.engine.store.get(id)?)),
+            ("GET", ["runs", id, "messages"]) => self.engine.store.mail_history(id, query, None),
+            ("GET", ["runs", id, "messages", message]) => Ok(serde_json::to_value(
+                self.engine.store.mail_message(id, message)?,
+            )?),
+            ("GET", ["runs", id, "messages", message, "thread"]) => {
+                self.engine.store.mail_history(id, query, Some(message))
+            }
             ("POST", ["runs"]) => {
                 let input = decode(body, "start")?;
                 let cfg = setup(&self.dir)?;
@@ -1040,6 +1092,100 @@ mod output_folder_tests {
             .push(json!({"id":"v2"}));
         assert!(output_folder(&run, &root, Some("v2")).is_err());
         assert!(project::subdir(&escaped, "app").is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod mail_api_tests {
+    use super::*;
+    use crate::store::mail::{Change, Identity, Kind, Outgoing, Recipient};
+
+    #[tokio::test]
+    async fn history_uses_operator_auth_and_does_not_acknowledge_on_read() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let host = "localhost:1234";
+        let local = Arc::new(Local {
+            dir: dir.path().into(),
+            host: host.into(),
+            origin: format!("http://{host}"),
+            auth: "Bearer operator".into(),
+            engine: Engine {
+                dir: dir.path().into(),
+                store: Store::open(dir.path())?,
+            },
+            writes: Mutex::new(()),
+            profiles: Mutex::new(()),
+            picker: Mutex::new(()),
+            previews: Mutex::new(Vec::new()),
+            shutdown: AtomicBool::new(false),
+        });
+        let mut run = json!({"id":"demo","state":"stopped","round":1});
+        let outgoing = Outgoing {
+            key: "decision".into(),
+            round: 1,
+            sender: Identity {
+                id: "coordinator".into(),
+                name: "Coordinator".into(),
+                milestone: None,
+                parent: None,
+            },
+            recipients: vec![Recipient {
+                identity: Identity {
+                    id: "milestone:api".into(),
+                    name: "API worker".into(),
+                    milestone: Some("api".into()),
+                    parent: None,
+                },
+                relay: None,
+            }],
+            kind: Kind::Decision,
+            text: "Omit the final cursor.".into(),
+            reply_to: None,
+            source_turn: None,
+        };
+        let id = outgoing.id();
+        local
+            .engine
+            .store
+            .save_with_mail(&mut run, "fixture", &[], &[Change::Send(outgoing)])?;
+        let cursor = local.engine.store.snapshot()?["cursor"].clone();
+        let endpoint = "/api/runs/demo/messages";
+        let get = |uri: &str, token: &str| {
+            handle(
+                State(local.clone()),
+                Request::builder()
+                    .uri(uri)
+                    .header(header::HOST, host)
+                    .header(header::AUTHORIZATION, token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        assert_eq!(get(endpoint, "Bearer other").await.status(), 401);
+        let response = get(endpoint, "Bearer operator").await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await?)?;
+        assert_eq!(body["messages"][0]["sender"]["name"], "Coordinator");
+        assert_eq!(
+            body["messages"][0]["recipients"][0]["identity"]["name"],
+            "API worker"
+        );
+        assert_eq!(body["messages"][0]["recipients"][0]["state"], "queued");
+        let response = get(&format!("{endpoint}/{id}/thread"), "Bearer operator").await;
+        let thread: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await?)?;
+        assert_eq!(thread["root"]["id"], id);
+        assert_eq!(thread["root"]["recipients"][0]["state"], "queued");
+        assert_eq!(
+            get(&format!("{endpoint}/missing"), "Bearer operator")
+                .await
+                .status(),
+            404
+        );
+        assert_eq!(local.engine.store.snapshot()?["cursor"], cursor);
         Ok(())
     }
 }

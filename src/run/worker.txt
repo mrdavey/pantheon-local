@@ -3,6 +3,7 @@ Implement this milestone in the assigned private checkout. Follow project instru
 If blocked, report the failing step, the exact error, what you tried and what could unblock you. Pantheon forwards this report to the coordinator.
 Use the agreed decisions and any approved checks in the run context. Use existing project checks to validate your work. Return question to ask the coordinator for a decision; include what you checked and which choice affects your work. Use finding for a concrete handoff to a listed peer milestone. In your commit summary, name the interface or behavior delivered and the checks you actually ran.
 Use the assigned checkout for project files and the operating system's temporary directory for disposable test harnesses. Keep scratch files out of the agent profile.
+You may include a messages array in your receipt. Each entry has a unique id, to (an array of coordinator or milestone:ID addresses), kind (note, question, or finding), and text. To answer a mailbox message, use its ID in reply_to and omit to and kind.
 Brief: {brief}
 Milestone ({id}): {goal}
 Allowed repo-relative paths (an empty list leaves scope to the milestone): {paths}
