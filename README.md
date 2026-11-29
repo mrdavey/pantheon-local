@@ -22,7 +22,7 @@ cargo build --locked --release
 ./target/release/swarm open
 ```
 
-If you have a Pantheon Local archive for your platform, extract it and run `./swarm open` from its folder. On macOS you can also double-click **Open Pantheon Local.command**.
+On macOS, you can also download the prebuilt archive from [GitHub Releases](https://github.com/mrdavey/pantheon-local/releases), extract it, and double-click **Open Pantheon Local.command** or run `./swarm open` from its folder. On Linux, use the source build above. To create a Linux archive, follow the [packaging instructions](CONTRIBUTING.md#release-archives).
 
 In an interactive terminal, `swarm` and `swarm open` open the browser and show a rotating Pantheon mark while the workbench is online. Keyboard shortcuts appear in bold cyan when terminal colors are enabled. Click the local address or press **Enter** to open the signed-in workbench. Update notices appear below the address and link to the release. Keep the service window open. **Ctrl+C** stops the service in its original window or closes a reconnected view. Use `REDUCE_MOTION=1` for a still mark or `SWARM_PLAIN=1` for plain text. `swarm serve` and redirected output always print the link.
 
