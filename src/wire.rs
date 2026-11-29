@@ -79,13 +79,17 @@ request!(Worker {
     files: Vec<String>,
     commit: String,
     message: String,
-    recipient: String
+    recipient: String,
+    read_ids: Vec<String>,
+    reviewed_decisions: i64,
+    messages: Vec<WorkerMail>
 });
+request!(WorkerMail{id:String,to:Vec<String>,kind:String,text:String,reply_to:String});
 request!(Repair {
     task: String,
     instruction: String
 });
-request!(Chat{title:String,reply:String,tasks:Vec<Task>,checks:Vec<Vec<String>>});
+request!(Chat{title:String,reply:String,tasks:Vec<Task>,checks:Vec<Vec<String>>,read_ids:Vec<String>,messages:Vec<Action>});
 request!(ObservationCase {
     id: String,
     revision: i64,
@@ -101,8 +105,8 @@ request!(ObservationCase {
 request!(Question{id:String,text:String,source:String,tasks:Vec<String>,choices:Vec<String>,
     blocking:bool,answer:String,state:String,revision:i64});
 request!(Action{id:String,kind:String,r#ref:String,replacement:String,text:String,case:ObservationCase,
-    question:Question,recipe:Recipe,tasks:Vec<Task>});
-request!(Observer{actions:Vec<Action>});
+    question:Question,recipe:Recipe,tasks:Vec<Task>,to:Vec<String>,required:bool});
+request!(Observer{actions:Vec<Action>,read_ids:Vec<String>});
 
 pub fn validate_outcome(value: &Value, role: &str) -> Result<()> {
     match role {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::mail::Kind;
 fn render(template: &str, fields: &[(&str, String)]) -> String {
     let mut out = String::new();
     let mut rest = template;
@@ -184,6 +185,7 @@ impl Engine {
             t["base"] = json!(project::head(&dir)?);
             t["workspace"] = json!(dir);
         } else if !awaiting_consultation(&t)
+            && num(&t["mail_required"]) == 0
             && num(&t["handoff_retries"]) == 0
             && let Ok(sha) = project::milestone(&dir, s(&t, "base"))
             && s(&t, "reply").is_empty()
@@ -390,11 +392,12 @@ impl Engine {
                     "Delegated milestone {id} committed {sha}. {finding}"
                 )),
             );
-            if t["state"] == "question" {
+            if t["state"] == "question" && t["mail_wait"].is_null() {
                 t["state"] = json!("pending");
                 t["question"] = json!("")
             }
         }
+        mailbox::close(r, &id);
         observe(r, "worker-completed", &id, &finding);
         if dirty {
             finding += "\nUncommitted files remain in this worker's checkout. The candidate uses the reported commit.";
@@ -410,7 +413,13 @@ impl Engine {
         let result = (|| -> Result<()> {
             if !s(res, "error").is_empty() {
                 let t = &r["tasks"][i];
+                if t["mail_wait"].is_object() {
+                    r["tasks"][i]["state"] = json!("question");
+                    return Ok(());
+                }
                 if !awaiting_consultation(t)
+                    && num(&t["mail_required"]) == 0
+                    && t["mail_wait"].is_null()
                     && !children_pending(r, id)
                     && !held(r, id)
                     && num(&t["delivered"]) as usize == a(&t["notes"]).len()
@@ -446,9 +455,30 @@ impl Engine {
                     || matches!(s(&outcome, "status"), "question" | "blocked"),
                 "The worker must ask its coordinator before completing this milestone."
             );
+            if !awaiting_consultation(&r["tasks"][i]) {
+                self.worker_messages(r, turn, a(&outcome["messages"]))?;
+            }
             match s(&outcome, "status") {
                 "committed" | "ready" | "verified" => {
-                    if children_pending(r, id)
+                    let required = num(&r["tasks"][i]["mail_required"]);
+                    let reviewed = num(&outcome["reviewed_decisions"]);
+                    if !r["tasks"][i]["mail_wait"].is_null() {
+                        r["tasks"][i]["state"] = json!("question");
+                    } else if required > 0
+                        && (required != num(&turn["mail_required"]) || required != reviewed)
+                    {
+                        let task = &mut r["tasks"][i];
+                        if num(&task["mail_review_requested"]) == required {
+                            bail!(
+                                "Review of required decision revision {required} is missing; the worker checkout is preserved."
+                            );
+                        }
+                        task["mail_review_requested"] = json!(required);
+                        task["state"] = json!("pending");
+                        task["finding"] = json!(format!(
+                            "Review required decision revision {required} before accepting this commit."
+                        ));
+                    } else if children_pending(r, id)
                         || held(r, id)
                         || (num(&r["tasks"][i]["delivered"]) as usize)
                             < a(&r["tasks"][i]["notes"]).len()
@@ -481,15 +511,22 @@ impl Engine {
                 }
                 "question" => {
                     ensure!(!message.trim().is_empty(), "empty question");
+                    let mail = mailbox::legacy(
+                        r,
+                        turn,
+                        &format!("milestone:{id}"),
+                        "coordinator",
+                        (Kind::Question, message, None, "question"),
+                    )?;
+                    r["tasks"][i]["mail_question"] = json!(mail);
                     r["tasks"][i]["state"] = json!("question");
                     r["tasks"][i]["question"] = json!(message);
                     observe(r, "worker-question", id, message);
                 }
                 "finding" => {
                     let j = index(&r["tasks"], s(&outcome, "recipient"))?;
-                    let same_variant = s(&r["tasks"][j], "variant").is_empty()
-                        || s(&r["tasks"][i], "variant").is_empty()
-                        || r["tasks"][j]["variant"] == r["tasks"][i]["variant"];
+                    let same_variant = s(&r["tasks"][j], "variant") == s(&r["tasks"][i], "variant")
+                        && s(&r["tasks"][j], "alternative") == s(&r["tasks"][i], "alternative");
                     ensure!(
                         i != j
                             && !message.is_empty()
@@ -501,6 +538,13 @@ impl Engine {
                             ),
                         "invalid finding recipient"
                     );
+                    mailbox::legacy(
+                        r,
+                        turn,
+                        &format!("milestone:{id}"),
+                        &format!("milestone:{}", s(&outcome, "recipient")),
+                        (Kind::Finding, message, None, "finding"),
+                    )?;
                     push(
                         &mut r["tasks"][j]["notes"],
                         json!(format!("{id}: {message}")),
@@ -519,6 +563,17 @@ impl Engine {
                         "Worker reported a blocker without describing its cause"
                     );
                     r["tasks"][i]["state"] = json!("blocked");
+                }
+                "waiting" => {
+                    ensure!(
+                        r["tasks"][i]["mail_question"].is_string(),
+                        "register a mailbox reply wait first"
+                    );
+                    r["tasks"][i]["state"] = if r["tasks"][i]["mail_wait"].is_null() {
+                        json!("pending")
+                    } else {
+                        json!("question")
+                    };
                 }
                 _ => bail!("unknown worker outcome"),
             };

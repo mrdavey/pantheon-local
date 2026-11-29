@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+pub mod mail;
+
 pub struct Store(Mutex<Database>);
 struct Database {
     conn: Connection,
@@ -60,10 +62,12 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(5))?;
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            version <= 2,
+            version <= 3,
             "database format is newer than this Pantheon Local binary"
         );
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+        )?;
         let tx = conn.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, body BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS events (number INTEGER PRIMARY KEY, run_id TEXT NOT NULL, kind TEXT NOT NULL, body BLOB NOT NULL);
@@ -71,7 +75,8 @@ impl Store {
         CREATE TABLE IF NOT EXISTS projects (git_dir TEXT PRIMARY KEY,id TEXT NOT NULL UNIQUE);
         CREATE INDEX IF NOT EXISTS runs_by_project ON runs(json_extract(body,'$.project'));
         CREATE TABLE IF NOT EXISTS cases (project TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,body BLOB NOT NULL,PRIMARY KEY(project,id,revision));
-        PRAGMA user_version=2;")?;
+        PRAGMA user_version=3;")?;
+        mail::create_tables(&tx)?;
         let mut ids = HashSet::new();
         let mut history = Vec::new();
         for mut r in read_values(&tx, "SELECT body FROM runs", [])? {
@@ -210,13 +215,32 @@ impl Store {
         )
     }
     pub fn save(&self, r: &mut Value, kind: &str, cases: &[Value]) -> Result<()> {
+        self.save_with_mail(r, kind, cases, &[])
+    }
+    pub fn save_with_mail(
+        &self,
+        r: &mut Value,
+        kind: &str,
+        cases: &[Value],
+        changes: &[mail::Change],
+    ) -> Result<()> {
         let mut db = self.lock()?;
         let tx = db.conn.transaction()?;
+        let id = r["id"].as_str().context("missing run ID")?;
         let revision = r["revision"]
             .as_i64()
             .unwrap_or(0)
             .checked_add(1)
             .context("run revision overflow")?;
+        let mut mail_revision = r["mail_revision"].as_i64();
+        if mail::apply(&tx, id, changes)? {
+            mail_revision = Some(
+                mail_revision
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .context("mail revision overflow")?,
+            );
+        }
         // Serialize borrowed fields so large conversations and candidate histories
         // don't need a second in-memory copy for each scheduler update.
         let mut body = Vec::new();
@@ -225,13 +249,17 @@ impl Store {
             let mut serializer = serde_json::Serializer::new(&mut body);
             let fields = r.as_object().context("invalid run")?;
             let mut map = serializer.serialize_map(None)?;
-            for (key, value) in fields.iter().filter(|(key, _)| key.as_str() != "revision") {
+            for (key, value) in fields.iter().filter(|(key, _)| {
+                !matches!(key.as_str(), "revision" | "mail_revision" | "_mail_changes")
+            }) {
                 map.serialize_entry(key, value)?;
             }
             map.serialize_entry("revision", &revision)?;
+            if let Some(mail_revision) = mail_revision {
+                map.serialize_entry("mail_revision", &mail_revision)?;
+            }
             map.end()?;
         }
-        let id = r["id"].as_str().context("missing run ID")?;
         tx.execute(
             "INSERT INTO runs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
             params![id, body],
@@ -265,6 +293,12 @@ impl Store {
             db.scheduled.remove(id);
         }
         r["revision"] = revision.into();
+        if let Some(mail_revision) = mail_revision {
+            r["mail_revision"] = mail_revision.into();
+        }
+        if let Some(fields) = r.as_object_mut() {
+            fields.remove("_mail_changes");
+        }
         Ok(())
     }
     pub fn snapshot(&self) -> Result<Value> {
@@ -450,12 +484,12 @@ mod upgrades {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("swarm.sqlite");
         let conn = Connection::open(&path)?;
-        conn.execute_batch("PRAGMA user_version=3")?;
+        conn.execute_batch("PRAGMA user_version=4")?;
         drop(conn);
         assert!(Store::open(dir.path()).is_err());
         let version: i64 =
             Connection::open(path)?.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         Ok(())
     }
 }

@@ -1,6 +1,7 @@
 mod acp;
 pub(crate) use acp::antigravity_usage;
 mod codex_chat;
+mod codex_mail;
 mod codex_usage;
 pub mod hermes;
 pub mod models;
@@ -198,7 +199,7 @@ fn args(request: &Value) -> Vec<String> {
             args.push("acp")
         }
         "custom" => args.push("turn-v1"),
-        "codex" if role == "chat" => args.push("app-server"),
+        "codex" if role == "chat" || codex_mail::enabled(request) => args.push("app-server"),
         "codex" => {
             args.push("exec");
             if !session.is_empty() {
@@ -297,13 +298,28 @@ impl Drop for Process {
         crate::supervisor::set_active_child_group(0);
     }
 }
-pub fn run(r: &Value, state: Option<&Path>, emit: impl Fn(Value) + Sync) -> Value {
-    match execute(r, state, &emit) {
+#[cfg(test)]
+fn run(r: &Value, state: Option<&Path>, emit: impl Fn(Value) + Sync) -> Value {
+    run_job(r, state, None, emit)
+}
+
+pub(crate) fn run_job(
+    r: &Value,
+    state: Option<&Path>,
+    job: Option<&Path>,
+    emit: impl Fn(Value) + Sync,
+) -> Value {
+    match execute(r, state, job, &emit) {
         Ok(v) => v,
         Err(e) => json!({"error":e.to_string(),"session":field(r,"session")}),
     }
 }
-fn execute(r: &Value, state: Option<&Path>, emit: &(impl Fn(Value) + Sync)) -> Result<Value> {
+fn execute(
+    r: &Value,
+    state: Option<&Path>,
+    job: Option<&Path>,
+    emit: &(impl Fn(Value) + Sync),
+) -> Result<Value> {
     let p = &r["profile"];
     validate(p)?;
     let mut cmd = Command::new(binary(p).as_ref());
@@ -350,9 +366,10 @@ fn execute(r: &Value, state: Option<&Path>, emit: &(impl Fn(Value) + Sync)) -> R
             }
         });
         let acp = matches!(field(p, "kind"), "hermes" | "antigravity");
-        let codex_chat = field(p, "kind") == "codex" && field(r, "role") == "chat";
-        let result = if codex_chat {
-            codex_chat::exchange(r, stdin, stdout, emit)
+        let app_server =
+            field(p, "kind") == "codex" && (field(r, "role") == "chat" || codex_mail::enabled(r));
+        let result = if app_server {
+            codex_chat::exchange(r, job, stdin, stdout, emit)
         } else if field(p, "kind") == "codex" {
             codex_usage::stream_with_usage(r, stdin, stdout, emit)
         } else if acp {
@@ -362,9 +379,9 @@ fn execute(r: &Value, state: Option<&Path>, emit: &(impl Fn(Value) + Sync)) -> R
         };
         // Closing stdin lets app-server release its thread writer normally.
         // Retain bounded cleanup for a server that never finishes shutdown.
-        let chat_still_running =
-            codex_chat && child.wait_timeout(Duration::from_secs(2))?.is_none();
-        if acp || chat_still_running || (!codex_chat && result.is_err()) {
+        let app_server_still_running =
+            app_server && child.wait_timeout(Duration::from_secs(2))?.is_none();
+        if acp || app_server_still_running || (!app_server && result.is_err()) {
             let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
             let _ = child.kill();
         }
@@ -372,7 +389,7 @@ fn execute(r: &Value, state: Option<&Path>, emit: &(impl Fn(Value) + Sync)) -> R
         let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
         let result = result?;
         ensure!(
-            acp || codex_chat || status.success() || !field(&result, "error").is_empty(),
+            acp || app_server || status.success() || !field(&result, "error").is_empty(),
             "agent exited with {status}"
         );
         ensure!(
@@ -390,7 +407,11 @@ fn stream(
 ) -> Result<Value> {
     let kind = field(&r["profile"], "kind");
     let payload = if kind == "custom" {
-        let mut data = serde_json::to_vec(r)?;
+        let mut request = r.clone();
+        if let Some(fields) = request.as_object_mut() {
+            fields.remove("mailbox");
+        }
+        let mut data = serde_json::to_vec(&request)?;
         data.push(b'\n');
         data
     } else {
@@ -599,6 +620,114 @@ mod tests {
         assert_eq!(
             run(&request, None, |_| {})["error"],
             "Codex chat: thread unavailable"
+        );
+        Ok(())
+    }
+    #[test]
+    fn codex_mail_delivers_tools_and_wake_in_the_exact_active_turn() -> Result<()> {
+        use std::{net::TcpListener, time::Instant};
+
+        let dir = tempfile::tempdir()?;
+        let executable = native_fixture(dir.path(), "mock-codex-mail")?;
+        let service = dir.path().join("service.json");
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        crate::supervisor::write_json(
+            &service,
+            &json!({"url":format!("http://{}",listener.local_addr()?),"token":"browser-token"}),
+        )?;
+        crate::supervisor::write_json(
+            &dir.path().join("mailbox-wake.json"),
+            &json!({"id":"wake-one"}),
+        )?;
+        let daemon = thread::spawn(move || -> Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            for (op, args, result) in [
+                (
+                    "send",
+                    json!({"to":["coordinator"],"text":"Can I proceed?","kind":"question"}),
+                    json!({"id":"ask"}),
+                ),
+                (
+                    "checkpoint",
+                    json!({}),
+                    json!({"messages":[{"id":"answer","text":"use cursor"}]}),
+                ),
+                (
+                    "presented",
+                    json!({"ids":["answer"]}),
+                    json!({"presented":true}),
+                ),
+                (
+                    "ack",
+                    json!({"ids":["answer"]}),
+                    json!({"acknowledged":true}),
+                ),
+            ] {
+                let mut connection = loop {
+                    match listener.accept() {
+                        Ok((connection, _)) => break connection,
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                            ensure!(Instant::now() < deadline, "missing {op} request");
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
+                };
+                connection.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut reader = BufReader::new(&connection);
+                let mut line = String::new();
+                reader.read_line(&mut line)?;
+                assert_eq!(line.trim(), "POST /api/agent-mail/demo/job HTTP/1.1");
+                let mut length = 0;
+                let mut authorized = false;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line)?;
+                    let lower = line.trim().to_ascii_lowercase();
+                    if lower.is_empty() {
+                        break;
+                    }
+                    authorized |= lower == "authorization: bearer scoped-token";
+                    if let Some(n) = lower.strip_prefix("content-length: ") {
+                        length = n.parse()?;
+                    }
+                }
+                assert!(authorized);
+                let body = serde_json::from_reader::<_, Value>(reader.take(length))?;
+                assert_eq!(body["op"], op);
+                assert_eq!(body["args"], args);
+                assert_eq!(body["session"], "session-a");
+                assert_eq!(body["turn"], "turn-a");
+                let response = result.to_string();
+                write!(
+                    connection,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )?;
+            }
+            Ok(())
+        });
+        let request = json!({
+            "profile":{"kind":"codex","executable":executable},
+            "dir":dir.path(),"role":"worker","prompt":"Build it",
+            "mailbox":{"live":true,"url":"http://127.0.0.1:1/api/agent-mail/demo/job",
+                "token":"scoped-token","service":service}
+        });
+        let result = run_job(&request, None, Some(dir.path()), |_| {});
+        daemon.join().unwrap()?;
+        assert_eq!(result["session"], "session-a");
+        assert!(
+            result["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("Answer and result share a turn")),
+            "{result}"
+        );
+        let wake: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("mailbox-wake-result.json"))?)?;
+        assert_eq!(
+            wake,
+            json!({"id":"wake-one","state":"accepted","session":"session-a","turn":"turn-a"})
         );
         Ok(())
     }

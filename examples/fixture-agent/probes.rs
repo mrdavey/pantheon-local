@@ -152,6 +152,7 @@ pub(super) fn run(name: &str, args: &[String]) -> Result<()> {
             );
             fs::write("chat-closed", "released")?;
         }
+        "mock-codex-mail" => codex_mail(&mut input, args)?,
         "mock-claude" => {
             println!("{}", json!({"type":"system","session_id":"abc"}));
             println!(
@@ -391,5 +392,111 @@ pub(super) fn run(name: &str, args: &[String]) -> Result<()> {
         }
         _ => bail!("unknown native fixture {name}"),
     }
+    Ok(())
+}
+
+fn codex_mail(input: &mut impl BufRead, args: &[String]) -> Result<()> {
+    ensure!(args.last().is_some_and(|s| s == "app-server"));
+    let reply = |id: &Value, result| println!("{}", json!({"id":id,"result":result}));
+    let notify = |method, params| println!("{}", json!({"method":method,"params":params}));
+    let init = next(input)?;
+    ensure!(init["params"]["capabilities"]["experimentalApi"] == true);
+    reply(&init["id"], json!({}));
+    ensure!(next(input)?["method"] == "initialized");
+    let thread = next(input)?;
+    ensure!(
+        thread["method"] == "thread/start"
+            && thread["params"]["sandbox"] == "workspace-write"
+            && thread["params"]["approvalPolicy"] == "never"
+    );
+    let tools = thread["params"]["dynamicTools"].as_array().unwrap();
+    for name in [
+        "members",
+        "send",
+        "reply",
+        "checkpoint",
+        "ack",
+        "wait_reply",
+    ] {
+        ensure!(
+            tools
+                .iter()
+                .any(|tool| tool["name"] == format!("pantheon_mail_{name}"))
+        );
+    }
+    reply(
+        &thread["id"],
+        json!({"thread":{"id":"session-a"},"model":"native-fixture"}),
+    );
+    let start = next(input)?;
+    ensure!(start["method"] == "turn/start" && start["params"]["threadId"] == "session-a");
+    reply(&start["id"], json!({"turn":{"id":"turn-a"}}));
+
+    let wake = next(input)?;
+    ensure!(
+        wake["method"] == "turn/steer"
+            && wake["params"]["threadId"] == "session-a"
+            && wake["params"]["expectedTurnId"] == "turn-a"
+            && wake["params"]["clientUserMessageId"] == "wake-one"
+    );
+    // The server and client can use the same numeric ID in opposite directions.
+    // A call from a child or stale session cannot access the parent's mailbox.
+    let rejected = json!({"id":wake["id"],"method":"item/tool/call","params":{
+        "tool":"pantheon_mail_members","arguments":{},"threadId":"child","turnId":"turn-child",
+        "callId":"invalid"
+    }});
+    println!("{rejected}");
+    ensure!(next(input)?["error"]["code"] == -32601);
+    reply(&wake["id"], json!({"turnId":"turn-a"}));
+
+    for (i, (tool, args, expected)) in [
+        (
+            "send",
+            json!({"to":["coordinator"],"text":"Can I proceed?","kind":"question"}),
+            "ask",
+        ),
+        ("checkpoint", json!({}), "use cursor"),
+        ("ack", json!({"ids":["answer"]}), "acknowledged"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("tool-{i}");
+        println!(
+            "{}",
+            json!({"id":id,"method":"item/tool/call","params":{
+                "tool":format!("pantheon_mail_{tool}"),"arguments":args,"threadId":"session-a",
+                "turnId":"turn-a","callId":id
+            }})
+        );
+        let response = next(input)?;
+        ensure!(
+            response["id"] == id
+                && response["result"]["success"] == true
+                && response["result"]["contentItems"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(expected)),
+            "unexpected result from mailbox tool"
+        );
+        notify(
+            "item/completed",
+            json!({"threadId":"session-a","turnId":"turn-a","item":{
+                "type":"dynamicToolCall","id":id,"tool":format!("pantheon_mail_{tool}"),"success":true
+            }}),
+        );
+    }
+    let text = r#"{"status":"finding","message":"Answer and result share a turn"}"#;
+    notify(
+        "item/agentMessage/delta",
+        json!({"threadId":"session-a","turnId":"turn-a","itemId":"final","delta":text}),
+    );
+    notify(
+        "turn/completed",
+        json!({"threadId":"session-a","turn":{"id":"turn-a","status":"completed"}}),
+    );
+    ensure!(
+        input.read_line(&mut String::new())? == 0,
+        "unexpected duplicate input"
+    );
     Ok(())
 }

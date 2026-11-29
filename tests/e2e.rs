@@ -131,6 +131,27 @@ fn team_coordinates_product_decisions_and_peer_handoffs() -> Result<()> {
         ensure!(checkout.is_dir() && checkout.parent() == Some(folder));
     }
     let candidate = passing(&ready)?;
+    let history = svc.get(&format!("{url}/messages"))?;
+    let messages = rows(&history["messages"]);
+    let asked = messages
+        .iter()
+        .find(|message| {
+            message["kind"] == "question" && message["sender"]["id"] == "milestone:team-format"
+        })
+        .context("worker mailbox question")?;
+    let reply = item(&history["messages"], "reply_to", &asked["id"])?;
+    assert_eq!(reply["sender"]["id"], "coordinator");
+    assert_eq!(
+        reply["recipients"][0]["identity"]["id"],
+        "milestone:team-format"
+    );
+    assert_eq!(reply["recipients"][0]["state"], "included");
+    assert!(messages.iter().any(|message| {
+        message["sender"]["id"] == "coordinator"
+            && message["recipients"][0]["identity"]["id"] == "milestone:team-check"
+            && message["recipients"][0]["state"] == "included"
+    }));
+    assert_eq!(svc.get(&format!("{url}/messages"))?, history);
     svc.post(&url, &json!({"kind":"land","candidate":candidate["id"]}))?;
     assert_eq!(git(&project, &["rev-parse", "HEAD"])?, candidate["commit"]);
     Ok(())

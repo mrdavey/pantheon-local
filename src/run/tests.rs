@@ -669,6 +669,70 @@ fn consultation_turn_preserves_queued_notes_for_implementation() -> Result<()> {
 }
 
 #[test]
+fn late_decision_precedes_handoff_without_discarding_the_worker_checkout() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = json!({"id":"mail-handoff","round":1,"state":"working",
+        "input":{"coordinator":"planner"},
+        "tasks":[{"id":"api","state":"running","workspace":"/private-worker-checkout"}]});
+    mailbox::coordinator_message(
+        &mut run,
+        &json!({"id":"coordinator-turn"}),
+        &json!({"id":"contract","to":["api"],"text":"Decide on nullable results.","required":true}),
+    )?;
+    engine.save(&mut run, "required-decision")?;
+    let turn = json!({"id":"worker-turn","role":"worker","task":"api"});
+    engine.accept_worker(
+        &mut run,
+        &turn,
+        &json!({"text":r#"{"status":"committed","commit":"existing-commit"}"#}),
+    )?;
+    assert_eq!(run["tasks"][0]["state"], "pending");
+    assert_eq!(run["tasks"][0]["workspace"], "/private-worker-checkout");
+    assert_eq!(run["tasks"][0]["mail_review_requested"], 1);
+    let mut next = turn;
+    let mut request = json!({"prompt":"Review the checkout"});
+    engine.mail_prepare(&run, &mut next, &mut request, false)?;
+    assert_eq!(next["mail_required"], 1);
+    assert!(s(&request, "prompt").contains("Decide on nullable results."));
+    Ok(())
+}
+
+#[test]
+fn turn_only_workers_can_address_peers_and_reply_in_the_same_receipt() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = json!({"id":"peer-mail","round":1,"state":"working",
+        "input":{"coordinator":"planner"},
+        "tasks":[{"id":"api","state":"running"},{"id":"ui","state":"running"}]});
+    engine.save(&mut run, "seed")?;
+    let api = json!({"id":"api-turn","task":"api"});
+    let ui = json!({"id":"ui-turn","task":"ui"});
+    engine.worker_messages(
+        &mut run,
+        &api,
+        &[json!({"id":"contract","to":["milestone:ui"],
+        "kind":"question","text":"What does the UI expect?"})],
+    )?;
+    engine.save(&mut run, "question-sent")?;
+    let q = engine
+        .store
+        .mail_pending("peer-mail", "milestone:ui", 1, 10)?
+        .remove(0);
+    engine.worker_messages(
+        &mut run,
+        &ui,
+        &[json!({"id":"reply","reply_to":q.id,"text":"One record per row."})],
+    )?;
+    engine.save(&mut run, "reply-sent")?;
+    let reply = engine
+        .store
+        .mail_pending("peer-mail", "milestone:api", 1, 10)?
+        .remove(0);
+    assert_eq!(reply.sender.id, "milestone:ui");
+    assert_eq!(reply.reply_to.as_deref(), Some(q.id.as_str()));
+    Ok(())
+}
+
+#[test]
 fn tick_preserves_landed_state_rolls_back_failed_dispatch_and_pauses_conflicted_budget()
 -> Result<()> {
     let (_dir, engine) = fixture()?;

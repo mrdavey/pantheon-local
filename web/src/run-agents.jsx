@@ -40,7 +40,7 @@ function roster(run, children) {
 
   function nativeRows(turn, parent = "") {
     return (native.get(`${turn.id}:${parent}`) || []).map(child => ({
-      key: `subagent:${turn.id}:${child.id}`, title: child.title, detail: child.detail,
+      key: `subagent:${turn.id}:${child.id}`, mailbox: `subagent:${turn.id}:${child.id}`, title: child.title, detail: child.detail,
       state: child.state, turns: [turn], child, delegated: true, children: nativeRows(turn, child.id),
     }));
   }
@@ -48,7 +48,7 @@ function roster(run, children) {
   function assignment(task) {
     const turns = attempts.get(task.id) || [];
     return {
-      key: `milestone:${task.id}`, title: shortSummary(task.goal) || task.id, detail: task.worker,
+      key: `milestone:${task.id}`, mailbox: `milestone:${task.id}`, title: shortSummary(task.goal) || task.id, detail: task.worker,
       state: task.state, turns, task: task.id, delegated: Boolean(task.parent),
       children: [...(owned.get(task.id) || []).map(assignment), ...turns.flatMap(turn => nativeRows(turn))],
     };
@@ -62,6 +62,7 @@ function roster(run, children) {
     const unlinked = turns.filter(turn => !assignments.has(turn.task));
     return {
       key: `worker:${name}`, title: name, detail: current ? shortSummary(current.goal, 60) : "Worker",
+      mailbox: (current || rootTasks[0]) && `milestone:${(current || rootTasks[0]).id}`,
       model: run.profiles?.[name]?.model || run.profiles?.[name]?.detected?.label,
       state: current?.state || active?.state || rootTasks[0]?.state || "idle",
       turns, children: [...rootTasks.map(assignment), ...unlinked.flatMap(turn => nativeRows(turn))],
@@ -72,6 +73,7 @@ function roster(run, children) {
     const current = name === coordinator;
     return {
       key: `coordinator:${name}`, title: current ? "Coordinator" : name, detail: current ? name : "Former coordinator",
+      mailbox:"coordinator",
       turns, model: run.profiles?.[name]?.model || run.profiles?.[name]?.detected?.label,
       state: latest(turns)?.state || (turns.length ? "received" : "idle"),
       children: turns.flatMap(turn => nativeRows(turn)),
@@ -113,7 +115,7 @@ function turnTitle(run, turn) {
   return activityRoles[turn.role] || turn.role;
 }
 
-export function RunAgents({ run, route, api, openMilestone }) {
+export function RunAgents({ run, route, api, openMilestone, openMessages }) {
   const [native, setNative] = useState(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -188,7 +190,10 @@ export function RunAgents({ run, route, api, openMilestone }) {
           </div>
           <Status state={selected.state} />
         </header>
-        {selected.task && <Button variant="outline" size="sm" onClick={() => openMilestone(selected.task)}>View milestone</Button>}
+        <div className="agent-log-views">
+          {selected.task && <Button variant="outline" size="sm" onClick={() => openMilestone(selected.task)}>View milestone</Button>}
+          {selected.mailbox && <Button variant="outline" size="sm" onClick={() => openMessages({participant:selected.mailbox})}>View messages</Button>}
+        </div>
         {turn ? <>
           <div className="agent-log-toolbar">
             {selected.turns.length > 1 && <Label className="agent-turn-choice">Turn

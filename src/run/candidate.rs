@@ -487,6 +487,7 @@ impl Engine {
     }
 }
 pub(super) fn mark_landed(r: &mut Value, c: &Value) {
+    mailbox::close_round(r);
     r["state"] = json!("landed");
     r["detail"] = c["commit"].clone();
     r["landing"] = json!("");

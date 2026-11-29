@@ -1,0 +1,100 @@
+.run-messages {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+  min-width: 0;
+}
+.run-messages[data-thread="true"] { grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); }
+.mail-main, .mail-thread { min-width: 0; }
+.mail-main h2, .mail-thread h2 { margin: 0; font-size: 1.12rem; }
+.mail-main h2 { margin-bottom: .7rem; }
+.mail-filters { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .9rem; }
+.mail-filters [data-slot="native-select-wrapper"] { flex: 1 1 9rem; min-width: 0; max-width: 16rem; }
+.mail-filters select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.mail-scroll {
+  height: min(60dvh, 44rem);
+  min-height: 14rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  padding: .85rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--canvas);
+}
+.mail-scroll:focus-visible { outline-offset: -3px; }
+.mail-list { list-style: none; margin: 0; padding: 0; }
+.mail-list li + li { margin-top: .65rem; }
+.mail-date, .mail-empty { color: var(--muted); text-align: center; }
+.mail-date { font-size: .79rem; margin: .65rem 0 .5rem; }
+.mail-empty { padding-block: 1.5rem; }
+.mail-message {
+  display: grid;
+  gap: .3rem;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  padding: .7rem .85rem;
+  overflow-wrap: anywhere;
+}
+.mail-message[aria-current="true"] { border-color: var(--clay); }
+.mail-author, .mail-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .3rem .7rem; }
+.mail-author > span, .mail-delivery li > span:first-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+.mail-author time, .mail-author small, .mail-to, .mail-actions, .mail-reply-link { font-size: .82rem; }
+.mail-author time, .mail-author small, .mail-to-label, .mail-source { color: var(--muted); }
+.mail-to { color: var(--ink); }
+.mail-to-label { margin-inline-end: .22rem; }
+.mail-more-recipients { min-height: 2.25rem; height: auto; margin-inline-start: .25rem; color: var(--clay); }
+.mail-text { min-width: 0; }
+.mail-text > :first-child { margin-top: .15rem; }
+.mail-text > :last-child { margin-bottom: .35rem; }
+.mail-actions:empty { display: none; }
+.mail-receipt { color: var(--muted); font-size: .83rem; }
+.mail-receipt[data-state="acknowledged"] { color: var(--green); }
+.mail-receipt[data-state="uncertain"] { color: var(--amber); }
+.mail-delivery .disclosure-trigger { color: var(--muted); margin: 0; font-size: .82rem; padding-inline: .2rem; }
+.mail-delivery ul { margin: .1rem 0 0; padding: 0; list-style: none; }
+.mail-delivery li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: .15rem .65rem;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  padding: .35rem 0;
+}
+.mail-delivery li + li { margin-top: 0; }
+.mail-delivery small { color: var(--muted); }
+.mail-delivery-reason { flex-basis: 100%; }
+.mail-error { margin: .6rem 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; color: var(--red); }
+.mail-error p { margin: 0; }
+.mail-earlier { display: flex; width: fit-content; margin: 0 auto .65rem; }
+.mail-new { display: flex; justify-content: center; color: var(--clay); }
+.mail-new:not(:empty) { padding-top: .55rem; }
+.mail-thread {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: .75rem;
+  background: var(--rail);
+}
+.mail-thread > header { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .7rem; margin-bottom: .5rem; }
+.mail-thread > header button { order: 1; }
+.mail-thread .mail-scroll > .mail-message { margin-bottom: .65rem; }
+@media (max-width: 760px) {
+  .run-messages[data-thread="true"] { display: block; }
+  .run-messages[data-thread="true"] .mail-main { display: none; }
+  .mail-scroll { padding: .45rem; scrollbar-gutter: auto; height: min(62dvh, 39rem); }
+  .mail-filters [data-slot="native-select-wrapper"] { max-width: none; }
+  .mail-thread > header button { order: -1; }
+  .mail-thread { padding: .5rem; }
+  .mail-delivery .disclosure-trigger, .mail-more-recipients, .mail-filters select { min-height: 2.75rem; }
+  .mail-message { padding: .55rem .6rem; }
+}

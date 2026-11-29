@@ -10,7 +10,7 @@ import {
 } from "./status.jsx";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
 import { WorkbenchHeader, RunFooter } from "./workbench-shell";
-import { PackageCheck, ListTree, Activity, ChartNoAxesCombined, FlaskConical, MessageSquare, Users, Play, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { PackageCheck, ListTree, Activity, ChartNoAxesCombined, FlaskConical, MessageSquare, MessagesSquare, Users, Play, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { changeRoute, useRoute, destination } from "./navigation";
 import { RunsIndex } from "./runs-index";
 import { ActivityLog } from "./activity-log";
@@ -20,7 +20,7 @@ import { Metrics } from "./metrics";
 import { ImplementationFiles } from "./implementation-files";
 import { implementationLabel } from "./implementation.jsx";
 import { Dialog } from "./dialog.jsx";
-import React, { useEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { RunSettings } from "./run-settings.jsx";
 import { createRoot } from "react-dom/client";
 import "./style.css";
@@ -36,6 +36,8 @@ import { branchName } from "./review.jsx";
 
 import "./workspace.css";
 import "./workbench-shell.css";
+
+const AgentMessages = lazy(() => import("./agent-messages"));
 
 const tokenKey = "local-swarm-token";
 const [launchToken, ...launchOptions] = location.hash.slice(1).split("&");
@@ -188,8 +190,8 @@ function defaultTab(run) {
   return run.selection && (run.input.compare || ["auto", "deploy"].includes(run.input.delivery)) ? "experiment" : "milestones";
 }
 
-function RunView({ run, send, perform, busy, openRun, openInbox, settings, route, verifyImplementation }) {
-  const tabs = {milestones:"work",agents:"agents",chat:"chat",activity:"activity",metrics:"metrics",experiment:"experiment"};
+function RunView({ run, send, perform, busy, openRun, openInbox, settings, route, verifyImplementation, connected }) {
+  const tabs = {milestones:"work",agents:"agents",chat:"chat",messages:"messages",activity:"activity",metrics:"metrics",experiment:"experiment"};
   const implementations = successful(run);
   if (implementations.length) tabs.implementations = "implementations";
   const fallback = tabs[defaultTab(run)];
@@ -204,6 +206,7 @@ function RunView({ run, send, perform, busy, openRun, openInbox, settings, route
   const setSelectedTask = (milestone, extra = {}) => changeRoute({tab:"milestones", milestone, turn:null, logPage:null, ...extra});
   const openMilestone = milestone => setTab("work", {milestone});
   const openActivity = () => setTab("activity");
+  const openMessages = details => setTab("messages", details);
   const expandChat = () => { if (view !== "chat") lastView.current = route; setTab("chat"); };
   const openProposalReply = reply => {
     lastView.current = {...route, add:null, proposalRequest:null};
@@ -235,11 +238,12 @@ function RunView({ run, send, perform, busy, openRun, openInbox, settings, route
       <Button variant="outline" aria-pressed={view === "work"} onClick={() => setTab("work")}><ListTree/>Milestones</Button>
       <Button variant="outline" aria-pressed={view === "agents"} onClick={() => setTab("agents")}><Users/>Agents</Button>
       <Button variant="outline" aria-label="Coordinator chat tab" aria-pressed={view === "chat"} onClick={expandChat}><MessageSquare/>Coordinator chat</Button>
+      <Button variant="outline" aria-pressed={view === "messages"} onClick={() => openMessages()}><MessagesSquare/>Agent messages</Button>
       <Button variant="outline" aria-pressed={view === "activity"} onClick={openActivity}><Activity/>Activity Log</Button>
       <Button variant="outline" aria-pressed={view === "metrics"} onClick={() => setTab("metrics")}><ChartNoAxesCombined/>Metrics</Button>
       <Button variant="outline" aria-pressed={view === "experiment"} onClick={showExperiment}><FlaskConical/>Experiment</Button>
     </nav>
-    <Conversation {...{ run, act, busy, api, chatRequest, openMilestone }} onOpenActivity={openActivity} expanded={view === "chat"} replyId={route.reply} inspectAgents={view === "agents"} onExpand={expandChat} onDock={() => lastView.current ? changeRoute(lastView.current, {reset:true}) : setTab("work")} />
+    <Conversation {...{ run, act, busy, api, chatRequest, openMilestone }} onOpenActivity={openActivity} expanded={view === "chat"} replyId={route.reply} compactDock={view === "agents" || view === "messages"} onExpand={expandChat} onDock={() => lastView.current ? changeRoute(lastView.current, {reset:true}) : setTab("work")} />
     <div hidden={view !== "work"}>
     {run.detail && !landed && <div className="notice" role="status"><Markdown>{run.detail}</Markdown></div>}
     {run.question && run.state === "question" && <Question key={run.question} text={run.question} busy={busy} onAnswer={(text) => act({ kind: "answer", text })} />}
@@ -253,12 +257,13 @@ function RunView({ run, send, perform, busy, openRun, openInbox, settings, route
         {...{route,candidate,run,act,busy,explain,openMilestone,verifyImplementation}} />)}
     </section>}
     {view === "metrics" && <Metrics key={run.id} run={run} api={api} />}
-    {view === "agents" && <RunAgents key={run.id} {...{run, route, api, openMilestone}} />}
+    {view === "agents" && <RunAgents key={run.id} {...{run, route, api, openMilestone, openMessages}} />}
+    {view === "messages" && <Suspense fallback={<Loading>Loading messages…</Loading>}><AgentMessages {...{run, route, api, connected}} /></Suspense>}
     {view === "activity" && <ActivityLog route={route} {...{run,api,explain}} />}
     {["experiment","work"].includes(view) && <ReleaseList {...{ run, act, busy }} />}
     {(experimentOpened || view === "experiment") && <div hidden={view !== "experiment"}><Experiment active={view === "experiment"} {...{ run, act, perform, api, busy, openRun, explain }} /></div>}
     <div hidden={view !== "work"} className="work-view">
-      <Milestones route={route} selected={selectedTask} setSelected={setSelectedTask} {...{run,api,act,busy,explain,openProposalReply}} question={task => <Question text={task.question} busy={busy} onAnswer={text => act({kind:"answer",text,task:task.id})} />}/>
+      <Milestones route={route} selected={selectedTask} setSelected={setSelectedTask} {...{run,api,act,busy,explain,openProposalReply,openMessages}} question={task => <Question text={task.question} busy={busy} onAnswer={text => act({kind:"answer",text,task:task.id})} />}/>
     </div>
     </div>
   </section>;
@@ -521,7 +526,7 @@ function App() {
       </div>}
       {selection === "runs" && setup && <RunsIndex {...{runs,navigate,route}}/>}
       {setup && route.page === "run" && !current && <section><h1>Run unavailable</h1><Button onClick={()=>navigate(runs.length ? "runs" : "")}>Back to runs</Button></section>}
-      {current ? <RunView route={route} key={current.id} run={current} verifyImplementation={verifyImplementation} settings={settingsButton(current)} openRun={navigate} openInbox={() => {
+      {current ? <RunView route={route} key={current.id} run={current} verifyImplementation={verifyImplementation} connected={!connectionError} settings={settingsButton(current)} openRun={navigate} openInbox={() => {
         navigate("inbox");
         if (current.inbox?.some(q => q.state === "open" && q.inbox_dismissed)) changeRoute({history:"open"}, {replace:true});
       }} {...{ send, perform, busy }} /> :

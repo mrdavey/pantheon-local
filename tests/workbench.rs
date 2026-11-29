@@ -830,6 +830,103 @@ scenario!(
     color_and_keyboard
 );
 scenario!(desktop_setup_recovery, mobile_setup_recovery, failures);
+
+fn agent_messages(h: &Harness) -> Result<()> {
+    let goal = "Inspect the assignment map";
+    let run = h.svc.post("/runs", &json!({"path":h.repo("mail-view")?,"prompt":goal,"coordinator":"first","workers":["writer","writer-two"],"delivery":"review"}))?;
+    let path = common::run_path(&run)?;
+    h.svc.wait_state(&path, "review")?;
+    let worker = json!({"id":"milestone:api","name":"API worker","milestone":"api"});
+    let coordinator = json!({"id":"coordinator","name":"Coordinator"});
+    let ui = json!({"id":"milestone:ui","name":"UI worker","milestone":"ui"});
+    let child = json!({"id":"subagent:turn-x:reviewer","name":"Accessibility reviewer","milestone":"ui","parent":"milestone:ui"});
+    let test = json!({"id":"milestone:foundation","name":"Test worker","milestone":"foundation"});
+    let first = "a".repeat(64);
+    let second = "b".repeat(64);
+    let at = chrono::Utc::now().timestamp_millis();
+    let mut question = json!({"id":first,"sequence":1,"round":1,"kind":"question","at":at,"sender":worker,
+        "text":"What should the endpoint return on the final page?","replies":1,
+        "recipients":[{"identity":coordinator,"state":"included","at":at}]});
+    let answer = json!({"id":second,"sequence":2,"round":1,"kind":"reply","at":at+45_000,"sender":coordinator,
+        "text":"Omit `next_cursor` on the final page.","reply_to":first,"reply_author":worker,
+        "recipients":[{"identity":worker,"state":"acknowledged","at":at},
+            {"identity":child,"state":"presented","relay":ui,"at":at+54_000},
+            {"identity":test,"state":"queued"}]});
+    h.proxy.mail(&path, question.clone(), answer.clone());
+    h.goto()?;
+    h.run_button(goal).click()?;
+    h.proxy.inject(Once::MailFailure);
+    h.click("Agent messages")?;
+    h.b.role("alert", "").contains("Temporarily unavailable")?;
+    h.click("Try again")?;
+
+    let timeline = h.b.role("region", "Message timeline");
+    let reply = timeline.xpath(".//article[.//code='next_cursor']");
+    reply.contains("Coordinator")?;
+    reply.contains("API worker, Accessibility reviewer")?;
+    let more = reply.xpath(".//button[@aria-label='Show 1 more recipients']");
+    if h.mobile {
+        more.click()?;
+    } else {
+        more.focus()?;
+        h.b.key("\u{e007}")?;
+    }
+    reply.contains("Acknowledged")?;
+    reply.contains("Presented")?;
+    reply.contains("Via UI worker")?;
+    reply.contains("Test worker")?;
+    reply.contains("Queued for next turn")?;
+    h.click("Earlier messages")?;
+    let root = timeline.xpath(&format!(".//article[@data-message='{first}']"));
+    root.contains("Included in prompt")?;
+    question["recipients"][0]["state"] = json!("acknowledged");
+    h.proxy.mail(&path, question, answer);
+    h.svc.post(&path, &json!({"kind":"stop"}))?;
+    root.contains("Acknowledged")?;
+    let link = h.b.role("link", "In reply to API worker");
+    link.click()?;
+    let thread = h.b.label("Message thread");
+    thread.contains("What should the endpoint return on the final page?")?;
+    thread.contains("Omit next_cursor on the final page.")?;
+    let thread_url = h.b.url()?;
+    ensure!(thread_url.contains(&format!("message={first}")));
+    if h.mobile {
+        timeline.absent()?;
+    } else {
+        timeline.visible()?;
+    }
+    h.no_overflow()?;
+    h.click("Back to messages")?;
+    link.focused()?;
+
+    h.b.goto(&thread_url)?;
+    thread.visible()?;
+    h.b.reload()?;
+    thread.contains("What should the endpoint return on the final page?")?;
+    h.click("Back to messages")?;
+    h.b.label("Filter by participant")
+        .select("milestone:foundation")?;
+    timeline.contains("Omit next_cursor on the final page.")?;
+    timeline
+        .xpath(".//article[.//p[contains(., 'What should the endpoint return')]]")
+        .absent()?;
+    h.click("Milestones")?;
+    h.b.xpath("//button[@data-task='api']").click()?;
+    h.click("View messages")?;
+    h.b.label("Filter by milestone").value("api")?;
+    h.click("Agents")?;
+    h.b.xpath("//button[@data-agent-key='milestone:api']")
+        .click()?;
+    h.click("View messages")?;
+    h.b.label("Filter by participant").value("milestone:api")?;
+    h.no_overflow()
+}
+scenario!(
+    desktop_agent_messages,
+    mobile_agent_messages,
+    agent_messages
+);
+
 fn blocked_milestone(h: &Harness) -> Result<()> {
     let brief =
         "Goal\nRecover the fixture milestone\n\nRequirements\nUse the reviewed worker files.";
@@ -1654,6 +1751,7 @@ fn runs_navigation(h: &Harness) -> Result<()> {
             "Milestones",
             "Agents",
             "Coordinator chat",
+            "Agent messages",
             "Activity Log",
             "Metrics",
             "Experiment"

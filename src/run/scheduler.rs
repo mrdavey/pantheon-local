@@ -58,6 +58,7 @@ pub(super) fn ready_workers(run: &Value) -> Vec<usize> {
         .skip(num(&run["task_start"]) as usize)
         .filter(|(_, task)| {
             task["state"] == "pending"
+                && task["mail_wait"].is_null()
                 && !held.contains(s(task, "id"))
                 && a(&task["depends"])
                     .iter()
@@ -148,6 +149,9 @@ impl Engine {
         Ok(())
     }
     fn step(&self, r: &mut Value) -> Result<()> {
+        if r["state"] != "stopped" && mailbox::expire_waits(r, chrono::Utc::now().timestamp()) {
+            self.save(r, "mail-wait-overdue")?;
+        }
         if recovery::report_failures(r) {
             return self.save(r, "failures-reported");
         }
@@ -206,6 +210,10 @@ impl Engine {
             };
             r["turns"][i]["state"] = json!("received");
             r["turns"][i]["finished"] = json!(chrono::Utc::now().timestamp_millis());
+            if !s(&turn, "mail_token").is_empty() && !s(&res, "session").is_empty() {
+                r["turns"][i]["mail_session"] = res["session"].clone();
+            }
+            self.mail_finish(r, &turn, &res);
             if role == "release" {
                 release::finish(r, task, &res)?;
                 return self.save(r, "release-finished");
@@ -281,7 +289,7 @@ impl Engine {
                                 for (i, task) in indices.into_iter().zip(assignments) {
                                     next["tasks"][i] = task;
                                 }
-                                self.store.save(&mut next, "coordinator-observed", &cases)
+                                self.save_with_cases(&mut next, "coordinator-observed", &cases)
                             });
                         if let Err(e) = result {
                             return self.failed_review(r, &turn, &e);
@@ -547,6 +555,7 @@ impl Engine {
         for t in active(r) {
             let id = s(t, "id");
             if t["state"] == "question"
+                && (t["mail_wait"].is_null() || t["mail_wait"]["escalated"] == true)
                 && !s(t, "question").trim().is_empty()
                 && !children_pending(r, id)
                 && !a(&r["observations"])

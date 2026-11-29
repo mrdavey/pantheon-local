@@ -42,6 +42,8 @@ Choose **Add task**, describe the work, then select **Create milestone(s)**. The
 
 Open **Agents** to see the coordinator, workers, and their delegated assignments. Select an agent or assignment to open its latest output. Use **Turn** to inspect earlier attempts. **Output** shows messages, commands, errors and any reasoning the harness publishes. **Raw log** shows the captured log records. A reasoning-token count appears when the harness reports one.
 
+Open **Agent messages** to follow the run's group conversation. Each message names the sender and recipients. Open **Delivery details** to see who acknowledged it, whose turn received it, and which deliveries are still queued. Follow a reply to read its thread. **View messages** in Agents and milestone details opens a filtered timeline. Use **Coordinator chat** to give direction.
+
 Native subagents appear under the turn that started them when the harness identifies them. A child can have a result with **Transcript unavailable** when the harness only reports the result. The run keeps its recorded logs after landing or stopping, including across service restarts. Deleting the run removes these saved logs.
 
 Use **Coordinator chat** at the bottom to show or hide the dock. On desktop, the milestone views fit beside the open dock. The dock’s full-screen button opens the **Coordinator chat** tab. Your conversation and current draft follow you between the two views. The composer shows the coordinator’s agent, model, and thinking effort. In the tab, choose **+ → Attach files** to send up to 16 files totaling 16 MiB with a message.
