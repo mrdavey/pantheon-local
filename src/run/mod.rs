@@ -21,6 +21,7 @@ mod scheduler;
 #[cfg(test)]
 mod tests;
 mod worker;
+mod workspace;
 
 pub struct Engine {
     pub dir: PathBuf,
@@ -557,15 +558,8 @@ impl Engine {
             r["input"]["attachments"] = crate::attachments::save(&self.root(&r), attachments)?;
         }
         let selected = project::subdir(Path::new(&repo.root), &repo.subdir)?;
-        let workspace = tempfile::Builder::new()
-            .prefix(&format!("Pantheon work {}", s(&r, "id")))
-            .rand_bytes(0)
-            .tempdir_in(&selected)?;
-        // Each milestone is an independent checkout. Keep even the marker out
-        // of the target index and leave these user-visible files on run deletion.
-        fs::write(workspace.path().join(".gitignore"), "*\n")?;
-        r["worker_folder"] = json!(workspace.path());
         r["working_folder"] = json!(selected);
+        let workspace = workspace::create(&mut r, &selected)?;
         self.save(&mut r, "started")?;
         let _ = workspace.keep();
         let _ = pending.keep();

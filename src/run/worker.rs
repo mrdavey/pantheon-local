@@ -119,24 +119,31 @@ impl Engine {
                 project::fetch(&integ, s(&r["repo"], "Root"), &base)?;
                 t["repair_base"] = json!(base);
             }
-            let base = if s(&t, "repair_base").is_empty() {
-                work_base(r)
-            } else {
-                s(&t, "repair_base")
-            };
             let parent = if let Some(folder) =
                 r["worker_folder"].as_str().or(r["working_folder"].as_str())
             {
                 let selected =
                     project::subdir(Path::new(s(&r["repo"], "Root")), s(&r["repo"], "Subdir"))?;
                 let folder = Path::new(folder);
-                ensure!(
-                    folder.canonicalize()? == folder && folder.parent() == Some(selected.as_path()),
-                    "working folder has moved"
-                );
-                folder.to_owned()
+                if r["worker_folder"].is_null() && folder == selected {
+                    let directory = workspace::create(r, &selected)?;
+                    self.save(r, "worker-folder-created")?;
+                    directory.keep()
+                } else {
+                    ensure!(
+                        folder.canonicalize()? == folder
+                            && folder.parent() == Some(selected.as_path()),
+                        "working folder has moved"
+                    );
+                    folder.to_owned()
+                }
             } else {
                 self.root(r).join("work")
+            };
+            let base = if s(&t, "repair_base").is_empty() {
+                work_base(r)
+            } else {
+                s(&t, "repair_base")
             };
             let mut path = parent.join(&id);
             if path.exists() {

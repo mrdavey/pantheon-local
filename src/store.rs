@@ -40,12 +40,14 @@ fn scheduled(run: &Value) -> bool {
     match run["state"].as_str() {
         Some("stopped") => false,
         Some("landed") => {
-            any("releases", |r| {
-                !matches!(
-                    r["state"].as_str(),
-                    Some("deployed" | "rolled-back" | "failed" | "superseded" | "cancelled")
-                )
-            }) || (can_observe && any("observations", |_| true))
+            (run["worker_folder"].is_string() && run["worker_cleanup_error"].is_null())
+                || any("releases", |r| {
+                    !matches!(
+                        r["state"].as_str(),
+                        Some("deployed" | "rolled-back" | "failed" | "superseded" | "cancelled")
+                    )
+                })
+                || (can_observe && any("observations", |_| true))
                 || any("conversation", |m| m["state"] == "queued")
         }
         _ => true,
@@ -108,13 +110,19 @@ impl Store {
             let answers = crate::run::mailbox::recover_answers(&mut r, |run, message, from| {
                 Ok(mail::linked_reply(&tx, run, message, from)?.map(|(_, text)| text))
             })?;
-            if indexed || answers {
+            let retry_cleanup = r["state"] == "landed" && r["worker_cleanup_error"].is_string();
+            if retry_cleanup {
+                r["worker_cleanup_error"] = Value::Null;
+            }
+            if indexed || answers || retry_cleanup {
                 recovered.push((
                     r,
                     if answers {
                         "mail-answers-recovered"
-                    } else {
+                    } else if indexed {
                         "indexed-recovery-history"
+                    } else {
+                        "worker-folder-cleanup-retry"
                     },
                 ));
             }

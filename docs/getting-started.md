@@ -30,7 +30,7 @@ Open **Run settings** from the gear on the run page to pause, resume, require re
 
 ## Inspect a run
 
-In **Run settings → Workspace**, the working folder opens the project directory selected at the start of the run. Workers use isolated milestone checkouts so they can edit in parallel. Passing work appears on the target branch when it lands. New runs keep their milestone checkouts under **Pantheon work &lt;run ID&gt;** inside the selected project. Deleting the run keeps those project-side files.
+In **Run settings → Workspace**, the working folder opens the project directory selected at the start of the run. Workers use isolated milestone checkouts so they can edit in parallel. Passing work appears on the target branch when it lands. New runs keep their milestone checkouts under **Pantheon work &lt;run ID&gt;** inside the selected project. After landing, Pantheon moves that run’s folder to the system Trash. You can recover worker-only files there until you empty Trash. A follow-up round creates a fresh folder when its first worker starts. When you upgrade, Pantheon also cleans up folders recorded for previously landed runs. A stopped run keeps its project-side files, including when you delete the run.
 
 The workbench opens in dark mode. Use **Appearance** in the top bar to choose Light or follow your system.
 

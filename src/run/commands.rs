@@ -218,11 +218,8 @@ fn selected_evidence(run: &Value, reference: &Value, root: &Path) -> String {
         }
         text
     };
-    let checkout = if milestone {
-        PathBuf::from(s(item, "workspace"))
-    } else {
-        root.join("integration")
-    };
+    // Accepted milestone and candidate commits are both pinned here.
+    let checkout = root.join("integration");
     let diff = match (
         checkout.to_str(),
         item["base"].as_str(),

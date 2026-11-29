@@ -162,8 +162,7 @@ impl Engine {
                 Ok(head) => {
                     r["landing"] = json!("");
                     if c["commit"] == head {
-                        candidate::mark_landed(r, &c);
-                        return self.save(r, "landing-recovered");
+                        return self.finish_landing(r, &c, "landing-recovered");
                     }
                     r["held"] = json!(true);
                     if r["state"] == "blocked" {
@@ -354,6 +353,7 @@ impl Engine {
                 }
             }
         }
+        self.cleanup_landed_workspace(r)?;
         if r["state"] == "checks"
             || (r["state"] == "working"
                 && r["recipe_approved"] == false

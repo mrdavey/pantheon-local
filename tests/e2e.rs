@@ -152,7 +152,13 @@ fn team_coordinates_product_decisions_and_peer_handoffs() -> Result<()> {
             && message["recipients"][0]["state"] == "included"
     }));
     assert_eq!(svc.get(&format!("{url}/messages"))?, history);
-    svc.post(&url, &json!({"kind":"land","candidate":candidate["id"]}))?;
+    let landed = svc.post(&url, &json!({"kind":"land","candidate":candidate["id"]}))?;
+    assert!(
+        landed["worker_folder"].is_null(),
+        "{}",
+        landed["worker_cleanup_error"]
+    );
+    assert!(!folder.exists());
     assert_eq!(git(&project, &["rev-parse", "HEAD"])?, candidate["commit"]);
     Ok(())
 }

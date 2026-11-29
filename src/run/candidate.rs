@@ -482,11 +482,16 @@ impl Engine {
         if let Some((cmd_id, digest)) = receipt {
             r["commands"][cmd_id] = json!(digest);
         }
-        mark_landed(r, &c);
-        self.save(r, "landed")
+        self.finish_landing(r, &c, "landed")
+    }
+    pub(super) fn finish_landing(&self, r: &mut Value, c: &Value, event: &str) -> Result<()> {
+        mark_landed(r, c);
+        r["worker_cleanup_error"] = Value::Null;
+        self.save(r, event)?;
+        self.cleanup_landed_workspace(r)
     }
 }
-pub(super) fn mark_landed(r: &mut Value, c: &Value) {
+fn mark_landed(r: &mut Value, c: &Value) {
     mailbox::close_round(r);
     r["state"] = json!("landed");
     r["detail"] = c["commit"].clone();

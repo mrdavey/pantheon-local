@@ -523,6 +523,83 @@ fn committed_project(dir: &Path) -> Result<&str> {
 }
 
 #[test]
+fn landed_workspace_cleanup_checks_ownership_and_recovers_on_restart() -> Result<()> {
+    let (state, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let root = project.path().canonicalize()?;
+    let repo = committed_project(&root)?;
+    let selected = root.join("app");
+    fs::create_dir(&selected)?;
+    let folder = selected.join("Pantheon work old");
+    let sibling = selected.join("Pantheon work active");
+    fs::create_dir(&sibling)?;
+    fs::write(sibling.join(".gitignore"), "*\n")?;
+    let mut run = json!({"id":"old","state":"landed","detail":"landed-sha",
+        "repo":{"Root":root,"Subdir":"app"},"working_folder":selected,
+        "worker_folder":folder,"tasks":[{"id":"job","workspace":folder.join("job")}]});
+
+    // Even an older run with the simple ignore rule must not claim a sibling
+    // run, the project itself, or a replacement symlink.
+    for wrong in [&sibling, &selected] {
+        let mut wrong_path = run.clone();
+        wrong_path["worker_folder"] = json!(wrong);
+        engine.cleanup_landed_workspace(&mut wrong_path)?;
+        assert!(wrong_path["worker_cleanup_error"].is_string());
+    }
+    std::os::unix::fs::symlink(&sibling, &folder)?;
+    engine.cleanup_landed_workspace(&mut run)?;
+    assert!(run["worker_cleanup_error"].is_string());
+    fs::remove_file(&folder)?;
+    fs::create_dir(&folder)?;
+    fs::write(folder.join(".gitignore"), "personal folder")?;
+    run["worker_cleanup_error"] = Value::Null;
+    engine.cleanup_landed_workspace(&mut run)?;
+    assert!(run["worker_cleanup_error"].is_string());
+    assert!(engine.store.scheduled_runs()?.is_empty());
+    fs::write(folder.join(".gitignore"), "*\n")?;
+    fs::write(folder.join("tracked.txt"), "mine")?;
+    project::git(repo, &["add", "-f", "app/Pantheon work old/tracked.txt"])?;
+    run["worker_cleanup_error"] = Value::Null;
+    engine.cleanup_landed_workspace(&mut run)?;
+    assert!(s(&run, "worker_cleanup_error").contains("project tracks files"));
+    project::git(
+        repo,
+        &[
+            "reset",
+            "--quiet",
+            "HEAD",
+            "--",
+            "app/Pantheon work old/tracked.txt",
+        ],
+    )?;
+    drop(engine);
+
+    // Reopen as an upgrade would. Only the recorded run folder should be
+    // reclaimed, once, after workers have finished.
+    fs::create_dir(folder.join("job"))?;
+    let engine = Engine {
+        dir: state.path().into(),
+        store: Store::open(state.path())?,
+    };
+    let mut saved = engine.store.get("old")?;
+    saved["turns"] = json!([{"role":"worker","state":"running"}]);
+    engine.cleanup_landed_workspace(&mut saved)?;
+    assert!(folder.is_dir());
+    engine.tick()?;
+    let cleaned = engine.store.get("old")?;
+    assert!(
+        cleaned["worker_folder"].is_null(),
+        "{}",
+        cleaned["worker_cleanup_error"]
+    );
+    assert!(cleaned["tasks"][0]["workspace"].is_null());
+    assert_eq!(cleaned["detail"], "landed-sha");
+    assert!(!folder.exists() && sibling.is_dir());
+    assert!(engine.store.scheduled_runs()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn missing_landing_target_records_one_error_and_recovers_when_restored() -> Result<()> {
     let (_dir, engine) = fixture()?;
     let project = tempfile::tempdir()?;
@@ -536,6 +613,9 @@ fn missing_landing_target_records_one_error_and_recovers_when_restored() -> Resu
             "repo":{"Root":root,"Target":target},"input":{"delivery":"auto"},
             "selection":{"state":"selected","candidate":"first","round":1,"policy":1},
             "candidates":[{"id":"first","state":"passed","base":base,"commit":commit,"round":1,"policy":1}]});
+        let selected = project.path().canonicalize()?;
+        run["working_folder"] = json!(selected);
+        let _ = workspace::create(&mut run, &selected)?.keep();
         if id == "before" {
             project::clone_repo(
                 root,
@@ -564,10 +644,12 @@ fn missing_landing_target_records_one_error_and_recovers_when_restored() -> Resu
     for id in ["before", "after"] {
         assert_eq!(engine.store.get(id)?["state"], "landed");
         assert_eq!(project::git(root, &["rev-parse", id])?, commit);
+        assert!(!project.path().join(format!("Pantheon work {id}")).exists());
     }
     let held = engine.store.get("held")?;
     assert_eq!(held["held"], true);
     assert_eq!(held["state"], "review");
+    assert!(Path::new(s(&held, "worker_folder")).is_dir());
     assert_eq!(project::git(root, &["rev-parse", "held"])?, base);
     Ok(())
 }
