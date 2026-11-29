@@ -241,9 +241,12 @@ fn selected_evidence(run: &Value, reference: &Value, root: &Path) -> String {
 
 fn recent_chat(run: &Value, current: &str) -> String {
     let messages = a(&run["conversation"]);
-    messages[messages.len().saturating_sub(12)..]
+    let history = messages
         .iter()
-        .filter(|m| m["id"] != current)
+        .filter(|m| m["id"] != current && m["state"] != "queued")
+        .collect::<Vec<_>>();
+    history[history.len().saturating_sub(12)..]
+        .iter()
         .map(|m| {
             let mut line = format!("{}: {}", s(m, "role"), s(m, "text"));
             if let Some(id) = m["context"]["id"].as_str() {
@@ -629,12 +632,6 @@ impl Engine {
                         a(&r["conversation"]).len() < 200,
                         "this run's conversation is full"
                     );
-                    ensure!(
-                        !a(&r["conversation"])
-                            .iter()
-                            .any(|m| matches!(s(m, "state"), "queued" | "running")),
-                        "the coordinator is still answering"
-                    );
                     let mut message =
                         json!({"id":uid(),"role":"user","text":text,"state":"queued"});
                     let reference = chat_reference(&r, &action)?;
@@ -663,6 +660,21 @@ impl Engine {
                             message["attachments"] = metadata;
                             file_dir = Some(dir);
                         }
+                    }
+                    if kind == "chat"
+                        && message["context"].is_null()
+                        && message["attachments"].is_null()
+                        && let Some(turn) = a(&r["turns"]).iter().find(|t| {
+                            t["role"] == "chat"
+                                && t["state"] == "running"
+                                && t["generation"] == r["generation"]
+                                && r["profiles"][s(t, "agent")]["kind"] == "codex"
+                        })
+                        && let Some(parent) = find(&r["conversation"], s(turn, "task"))
+                        && r["conversation"][parent]["role"] == "user"
+                        && r["conversation"][parent]["intent"].is_null()
+                    {
+                        message["steer_turn"] = turn["id"].clone();
                     }
                     push(&mut r["conversation"], message);
                 }

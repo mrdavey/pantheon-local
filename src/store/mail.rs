@@ -564,6 +564,8 @@ impl Store {
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct Filter {
+    agent_a: Option<String>,
+    agent_b: Option<String>,
     participant: Option<String>,
     milestone: Option<String>,
     round: Option<i64>,
@@ -592,6 +594,8 @@ fn query(raw: &str) -> Result<Query> {
     {
         ensure!(value.len() <= 8192, "invalid message query");
         match key.as_ref() {
+            "agent_a" => result.filter.agent_a = Some(value.into_owned()),
+            "agent_b" => result.filter.agent_b = Some(value.into_owned()),
             "participant" => result.filter.participant = Some(value.into_owned()),
             "milestone" => result.filter.milestone = Some(value.into_owned()),
             "round" => result.filter.round = Some(value.parse().context("invalid message round")?),
@@ -601,6 +605,10 @@ fn query(raw: &str) -> Result<Query> {
             _ => (),
         }
     }
+    ensure!(
+        result.filter.agent_a.is_some() == result.filter.agent_b.is_some(),
+        "select both agents"
+    );
     ensure!(result.ids.len() <= 100, "select up to 100 messages");
     ensure!(
         result.ids.is_empty() || result.before.is_none(),
@@ -629,16 +637,7 @@ fn thread_root(conn: &Connection, run: &str, id: &str) -> Result<String> {
     .context("message not found")
 }
 
-const PAGE_SIZE: usize = 30;
-
-impl Store {
-    pub fn mail_connections(&self, run: &str) -> Result<Value> {
-        let db = self.lock()?;
-        revision(&db.conn, run)?;
-        // The sequence is unique per run. SQLite's single MAX picks its
-        // corresponding message ID for drill-down, including multicast mail.
-        let mut query = db.conn.prepare_cached(
-            "WITH owners AS (
+const MAIL_PAIRS: &str = "WITH owners AS (
                  SELECT 'milestone:' || json_extract(task.value,'$.id') AS mailbox,
                         json_extract(task.value,'$.worker') AS worker
                    FROM runs, json_each(runs.body,'$.tasks') task WHERE runs.id=?1
@@ -651,12 +650,24 @@ impl Store {
                  FROM mail_messages m JOIN mail_deliveries d ON d.run_id=m.run_id AND d.message=m.id
                  LEFT JOIN owners s ON s.mailbox=m.sender LEFT JOIN owners r ON r.mailbox=d.identity
                  WHERE m.run_id=?1
-             )
-             SELECT coalesce('worker:' || sender_worker,sender) AS from_agent,
-                    coalesce('worker:' || recipient_worker,recipient) AS to_agent,
-                    COUNT(DISTINCT id),id,MAX(sequence),
-                    coalesce(sender_worker,sender_name),coalesce(recipient_worker,recipient_name)
-             FROM exchanges GROUP BY from_agent,to_agent ORDER BY MAX(sequence) DESC",
+             ), pairs AS (
+                 SELECT id,sequence,coalesce('worker:' || sender_worker,sender) AS from_agent,
+                        coalesce('worker:' || recipient_worker,recipient) AS to_agent,
+                        coalesce(sender_worker,sender_name) AS from_name,
+                        coalesce(recipient_worker,recipient_name) AS to_name FROM exchanges
+             )";
+
+const PAGE_SIZE: usize = 30;
+
+impl Store {
+    pub fn mail_connections(&self, run: &str) -> Result<Value> {
+        let db = self.lock()?;
+        revision(&db.conn, run)?;
+        // The sequence is unique per run. SQLite's single MAX picks its
+        // corresponding message ID for drill-down, including multicast mail.
+        let mut query = db.conn.prepare_cached(
+            &format!("{MAIL_PAIRS} SELECT from_agent,to_agent,COUNT(DISTINCT id),id,MAX(sequence),from_name,to_name
+             FROM pairs GROUP BY from_agent,to_agent ORDER BY MAX(sequence) DESC"),
         )?;
         let rows = query
             .query_map([run], |row| {
@@ -718,8 +729,28 @@ impl Store {
                 before: i64::MAX,
             },
         };
-        let mut stmt = conn.prepare_cached(
-            "SELECT m.id FROM mail_messages m
+        let ids = if let (Some(a), Some(b)) = (&cursor.filter.agent_a, &cursor.filter.agent_b) {
+            ensure!(
+                root_id.is_none()
+                    && cursor.filter.round.is_none()
+                    && cursor.filter.milestone.is_none()
+                    && cursor.filter.participant.is_none(),
+                "a relationship uses only the two selected agents"
+            );
+            let mut stmt = conn.prepare_cached(&format!(
+                "{MAIL_PAIRS}
+                SELECT DISTINCT id,sequence FROM pairs WHERE sequence<=?2 AND sequence<?3
+                AND ((from_agent=?4 AND to_agent=?5) OR (from_agent=?5 AND to_agent=?4))
+                ORDER BY sequence DESC LIMIT ?6"
+            ))?;
+            stmt.query_map(
+                params![run, cursor.through, cursor.before, a, b, PAGE_SIZE + 1],
+                |row| row.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT m.id FROM mail_messages m
              WHERE m.run_id=?1 AND m.sequence<=?2 AND m.sequence<?3
                AND (?4 IS NULL OR m.root=?4)
                AND (?5 IS NULL OR m.round=?5)
@@ -732,9 +763,8 @@ impl Store {
                    AND (d.milestone=?7 OR d.route_milestone=?7)
                ))
              ORDER BY m.sequence DESC LIMIT ?8",
-        )?;
-        let mut messages = stmt
-            .query_map(
+            )?;
+            stmt.query_map(
                 params![
                     run,
                     cursor.through,
@@ -747,7 +777,11 @@ impl Store {
                 ],
                 |row| row.get::<_, String>(0),
             )?
-            .map(|row| load_message(conn, run, &row?))
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut messages = ids
+            .iter()
+            .map(|id| load_message(conn, run, id))
             .collect::<Result<Vec<_>>>()?;
         let mut next = None;
         if messages.len() > PAGE_SIZE {
@@ -1002,6 +1036,44 @@ mod tests {
         assert_eq!(edges[0]["recipient_name"], "Codex Finch");
         assert_eq!(edges[0]["count"], 1);
         assert_eq!(edges[0]["latest"], latest);
+        let pair = "agent_a=coordinator&agent_b=worker%3ACodex+Finch";
+        let history = store.mail_history("demo", pair, None)?;
+        assert_eq!(history["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(history["messages"][0]["id"], latest);
+        let mut reverse = outgoing("separate-topic");
+        reverse.sender = person("milestone:tests", Some("tests"));
+        reverse.sender.worker = Some("Codex Finch".into());
+        reverse.recipients = vec![destination("coordinator", None)];
+        let reverse_id = reverse.id();
+        let mut unrelated = outgoing("shared-recipients");
+        unrelated.sender = person("other-agent", None);
+        unrelated.recipients = vec![
+            Recipient {
+                identity: reverse.sender.clone(),
+                relay: None,
+            },
+            destination("coordinator", None),
+        ];
+        store.save_with_mail(
+            &mut run,
+            "more mail",
+            &[],
+            &[Change::Send(reverse), Change::Send(unrelated)],
+        )?;
+        let history = store.mail_history("demo", pair, None)?;
+        let ids: Vec<_> = history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, [reverse_id.as_str(), latest.as_str()]);
+        let other = store.mail_history(
+            "demo",
+            "agent_a=coordinator&agent_b=worker%3ANew+owner",
+            None,
+        )?;
+        assert!(other["messages"].as_array().unwrap().is_empty());
         Ok(())
     }
 
@@ -1054,6 +1126,26 @@ mod tests {
                 },
             ],
         )?;
+        let pair = "agent_a=ui-worker&agent_b=coordinator";
+        let pair_history = store.mail_history("demo", pair, None)?;
+        // The native child was the recipient of the multicast, with ui-worker as relay only.
+        assert_eq!(pair_history["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(pair_history["messages"][0]["id"], reply_id);
+        let pair = "agent_a=test-worker&agent_b=coordinator";
+        let page = store.mail_history("demo", pair, None)?;
+        let token = page["next"].as_str().unwrap();
+        assert_eq!(page["messages"].as_array().unwrap().len(), PAGE_SIZE);
+        let last = store.mail_history("demo", &format!("{pair}&before={token}"), None)?;
+        assert_eq!(last["messages"][0]["id"], id);
+        assert!(
+            store
+                .mail_history(
+                    "demo",
+                    &format!("agent_a=api-worker&agent_b=coordinator&before={token}"),
+                    None
+                )
+                .is_err()
+        );
         let cursor = store.snapshot()?["cursor"].clone();
         let second = store.mail_history(
             "demo",

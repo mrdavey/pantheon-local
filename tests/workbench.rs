@@ -904,11 +904,22 @@ fn agent_messages(h: &Harness) -> Result<()> {
 
     h.click("Map")?;
     let map = h.b.label("Message map");
-    let edge = map.xpath(".//a[contains(@aria-label,'Open latest exchange')]");
+    let edge = map.xpath(".//a[contains(@aria-label,'View conversation')]");
     edge.focus()?;
     h.b.key("\u{e007}")?;
+    let conversation = h.b.role("region", "Conversation messages");
+    conversation.contains("Omit next_cursor on the final page.")?;
+    h.click("Earlier messages")?;
+    conversation.contains("What should the endpoint return on the final page?")?;
+    conversation
+        .xpath(".//a[normalize-space(.)='1 reply']")
+        .click()?;
     h.b.label("Message thread").visible()?;
-    h.click("Back to messages")?;
+    h.click("Back to conversation")?;
+    conversation.contains("Omit next_cursor on the final page.")?;
+    h.b.reload()?;
+    conversation.contains("Omit next_cursor on the final page.")?;
+    h.click("Back to map")?;
     h.click("Timeline")?;
     let timeline = h.b.role("region", "Message timeline");
     let reply = timeline.xpath(".//article[.//code='next_cursor']");
@@ -1453,6 +1464,11 @@ fn chat_history(h: &Harness) -> Result<()> {
             .unwrap()["state"]
             == "running"
     );
+    for note in ["Use the CSV fixture", "Include the date format"] {
+        b.label("Message").fill(&format!("{note}\u{e007}"))?;
+        history.contains(note)?;
+    }
+    history.contains("Queued")?;
     b.reload()?;
     h.run_button("Quote export").click()?;
     history.contains("The live answer")?;
@@ -1484,6 +1500,25 @@ fn chat_history(h: &Harness) -> Result<()> {
             .filter(|m| m["text"] == "The live answer is complete.")
             .count()
             == 1
+    );
+    let queued: Vec<_> = messages
+        .iter()
+        .filter(|m| {
+            matches!(
+                m["text"].as_str(),
+                Some("Use the CSV fixture" | "Include the date format")
+            )
+        })
+        .collect();
+    ensure!(queued.len() == 2 && queued.iter().all(|m| m["state"] == "answered"));
+    let replies: Vec<_> = messages
+        .iter()
+        .filter(|m| queued.iter().any(|q| q["id"] == m["reply_to"]))
+        .collect();
+    ensure!(
+        replies.len() == 2
+            && replies[0]["reply_to"] == queued[0]["id"]
+            && replies[1]["reply_to"] == queued[1]["id"]
     );
     b.label("Message").value("")?;
     h.svc.post(&path, &json!({"kind":"stop"}))?;

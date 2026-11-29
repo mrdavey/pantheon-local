@@ -121,6 +121,18 @@ pub(super) fn run(name: &str, args: &[String]) -> Result<()> {
                 "missing prompt"
             );
             println!("{}", json!({"id":start["id"],"result":{"turn":{"id":"t"}}}));
+            if Path::new("expect-steer").exists() {
+                let followup = next(&mut input)?;
+                ensure!(
+                    followup["method"] == "turn/steer"
+                        && followup["params"]["threadId"] == "native-chat"
+                        && followup["params"]["expectedTurnId"] == "t"
+                        && followup["params"]["clientUserMessageId"] == "guide"
+                        && followup["params"]["input"][0]["text"] == "Change the example",
+                    "wrong steering request"
+                );
+                println!("{}", json!({"id":followup["id"],"result":{"turnId":"t"}}));
+            }
             let note = |method, params| println!("{}", json!({"method":method,"params":params}));
             note(
                 "item/reasoning/textDelta",

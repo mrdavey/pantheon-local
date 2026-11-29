@@ -121,7 +121,7 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
   const paused = run.state === "stopped" || (run.input.token_target > 0 && run.tokens >= run.input.token_target);
   const overLimit = new TextEncoder().encode(text.trim()).length > 6000;
   const full = messages.length >= 200;
-  const available = !paused && !waiting && !busy && !sending && !full;
+  const available = !paused && !busy && !sending && !full;
   const canSend = available && !overLimit && (!!text.trim() || files.length > 0) && !attachment;
 
   useEffect(() => {
@@ -246,6 +246,8 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
           {message.context && <small className="chat-context">{referenceLabel(run, message.context)}</small>}
           <Markdown>{message.text}</Markdown>
           {!!message.attachments?.length && <ul aria-label="Attached files">{message.attachments.map(f=><li key={f.path}>{f.name}</li>)}</ul>}
+          {message.state === "queued" && <small>Queued</small>}
+          {message.state === "steered" && <small>Delivered to active turn</small>}
           {message.error && <p className="chat-error" role="alert">{message.error}</p>}
           {message.tasks?.length > 0 && <Proposal {...{ message, run, act, busy, openMilestone }} />}
         </article>)}

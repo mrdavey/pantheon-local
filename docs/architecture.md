@@ -18,6 +18,11 @@ The supervisor stores child logs under the originating turn. Claude stream messa
 
 ## Agent messages
 
+Map arrows show directional counts. Selecting either arrow opens the full two-way exchange, ordered by message sequence and paged within that agent pair. Both queries use the worker identities saved at send time, with milestone ownership as a fallback for older mail.
+
+Coordinator chat persists follow-ups in arrival order. Plain text sent during a regular Codex chat turn can steer that turn. Its supervisor records the attempt before sending and confirms the native turn ID before marking it delivered. A rejected or unsent message stays queued for the next turn. An interrupted attempt with unknown delivery is shown in chat for user review. Attachments, contextual requests and other harnesses use the ordered queue.
+
+
 The coordinator and each milestone have a run-scoped address. The daemon commits addressed messages and recipient rows in SQLite alongside milestone and run changes. For turn-based adapters, dispatch includes queued messages and the completed turn records prompt inclusion or an explicit read receipt. Supported Codex sessions use scoped mailbox tools and a wake directed at the exact thread and turn by default. Native children visible in the Agents roster use their verified parent as a relay. The parent has its own receipt. [Codex version and delivery settings](agent-adapters.md#agent-mail)
 
 The daemon offers pending mail immediately after a send and checks the indexed queue again at startup, on resume and every five minutes. A wake hint identifies an attempt and carries no message text. The supervisor stores its attempt before steering. Ambiguous native acceptance records uncertain delivery and the agent can recover the message through a checkpoint. A linked reply releases the matching wait, including a question sent at a turn boundary. Startup reconciles saved replies and operator answers with outstanding waits. A worker can send to a later milestone, but it can only block on a responder that can run independently of it. Workers review required decisions in order, up to 12 per handoff. Review progress survives restart in the same checkout, preserving any commit already made.

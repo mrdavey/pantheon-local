@@ -71,6 +71,61 @@ fn read_live(output: &mut BufReader<ChildStdout>, bytes: &mut Vec<u8>) -> Result
     })
 }
 
+struct Steering<'a> {
+    dir: &'a Path,
+    offered: String,
+    awaiting: bool,
+    next_check: std::time::Instant,
+}
+
+impl Steering<'_> {
+    fn offer(&mut self, input: &mut ChildStdin, session: &str, turn: &str) -> Result<()> {
+        use crate::chat_steer;
+        if self.awaiting || turn.is_empty() || std::time::Instant::now() < self.next_check {
+            return Ok(());
+        }
+        self.next_check = std::time::Instant::now() + Duration::from_millis(200);
+        let Some(message) = chat_steer::read(self.dir, chat_steer::OFFER)? else {
+            return Ok(());
+        };
+        let id = field(&message, "id");
+        if id.is_empty() || id == self.offered || self.dir.join("stop").exists() {
+            return Ok(());
+        }
+        self.offered = id.to_owned();
+        if chat_steer::read(self.dir, chat_steer::RECEIPT)?.is_some_and(|r| r["id"] == id) {
+            return Ok(());
+        }
+        chat_steer::record(self.dir, id, "started", session, turn)?;
+        self.awaiting = true;
+        send(
+            input,
+            json!({"id":format!("chat-{id}"), "method":"turn/steer",
+            "params":{"threadId":session,"expectedTurnId":turn,"clientUserMessageId":id,
+            "input":[{"type":"text","text":message["text"]}]}}),
+        )
+    }
+
+    fn response(&mut self, event: &Value, session: &str, turn: &str) -> Result<bool> {
+        if !self.awaiting
+            || event["method"].is_string()
+            || event["id"] != format!("chat-{}", self.offered)
+        {
+            return Ok(false);
+        }
+        let state = if event["result"]["turnId"] == turn {
+            "accepted"
+        } else if matches!(event["error"]["code"].as_i64(), Some(-32602..=-32600)) {
+            "rejected"
+        } else {
+            "uncertain"
+        };
+        crate::chat_steer::record(self.dir, &self.offered, state, session, turn)?;
+        self.awaiting = false;
+        Ok(true)
+    }
+}
+
 pub(super) fn exchange(
     request: &Value,
     job: Option<&Path>,
@@ -81,6 +136,14 @@ pub(super) fn exchange(
     let mut mail = codex_mail::enabled(request)
         .then(|| codex_mail::Mail::new(request, job.context("mailbox needs a supervised turn")?))
         .transpose()?;
+    let mut steering = job
+        .filter(|_| request["role"] == "chat")
+        .map(|dir| Steering {
+            dir,
+            offered: String::new(),
+            awaiting: false,
+            next_check: std::time::Instant::now(),
+        });
     let live = mail.is_some();
     let operation = if live { "turn" } else { "chat" };
     send(
@@ -103,6 +166,11 @@ pub(super) fn exchange(
     loop {
         if let Some(mail) = &mut mail {
             mail.offer(&mut input, &session, &turn)?;
+        }
+        if let Some(steering) = &mut steering {
+            steering.offer(&mut input, &session, &turn)?;
+        }
+        if live || steering.is_some() {
             match read_live(&mut output, &mut bytes)? {
                 Read::Pending => continue,
                 Read::End => break,
@@ -115,6 +183,11 @@ pub(super) fn exchange(
         bytes.clear();
         if let Some(mail) = &mut mail
             && mail.response(&event, &session, &turn)?
+        {
+            continue;
+        }
+        if let Some(steering) = &mut steering
+            && steering.response(&event, &session, &turn)?
         {
             continue;
         }

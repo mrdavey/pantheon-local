@@ -52,9 +52,9 @@ Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’
 
 ### 3. Talk to the coordinator during a run
 
-Open **Coordinator chat** and type a question or request. Here, asking “Add a timing milestone” produces a proposal to measure the export after it’s ready. Review the milestone, then select **Add to run** to accept it and add its check to the suite.
+Open **Coordinator chat** and type a question or request. You can keep sending while a reply is in progress. Codex can take plain-text follow-ups in the active chat turn. Other coordinators process follow-ups in order, as do messages with attachments or linked evidence. Here, asking “Add a timing milestone” produces a proposal to measure the export after it’s ready. Review the milestone, then select **Add to run** to accept it and add its check to the suite.
 
-Open **Agent messages** to follow the team’s exchanges and see who received each message. Select **Map** to see directed message counts across the run. Select a connection to open its latest exchange. In **Agents → Output**, open or highlight a message to keep your place. **Show newer output** returns to the latest page. [Agent messaging guide](docs/architecture.md#agent-messages)
+Open **Agent messages** to follow the team’s exchanges and see who received each message. Select **Map** to see directed message counts across the run. Select a connection to read all messages between those agents in both directions. Use **Earlier messages** to load more. In **Agents → Output**, open or highlight a message to keep your place. **Show newer output** returns to the latest page. [Agent messaging guide](docs/architecture.md#agent-messages)
 
 ![Coordinator chat showing the timing request, the proposed milestone assigned to the writer, its dependency on the quote export, and the Add to run button](docs/screenshots/coordinator-chat.png)
 

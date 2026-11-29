@@ -323,7 +323,7 @@ function Timeline({ path, mailbox, api, revision, connected, run, route, onOpen 
   </div>;
 }
 
-function ConnectionMap({ api, run, connected, onOpen }) {
+function ConnectionMap({ api, run, connected, onOpen, selected }) {
   const [edges, setEdges] = useState(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -338,15 +338,31 @@ function ConnectionMap({ api, run, connected, onOpen }) {
     {error && <p role="alert">{error} <Button variant="outline" onClick={() => setRetry(n => n+1)}>Try again</Button></p>}
     {!edges && !error && <Loading>Loading connections…</Loading>}
     {edges?.length === 0 && <p>No agent messages yet.</p>}
-    {[...(edges || [])].sort((a,b) => b.count-a.count).map(({sender,recipient,sender_name:from,recipient_name:to,count,latest}) =>
-      <RouteLink key={JSON.stringify([sender,recipient])} className="mail-edge" values={{message:latest}} onNavigate={onOpen}
-        aria-label={`${from} to ${to}, ${count} ${count === 1 ? "message" : "messages"}. Open latest exchange`}>
+    {[...(edges || [])].sort((a,b) => b.count-a.count).map(({sender,recipient,sender_name:from,recipient_name:to,count}) =>
+      <RouteLink key={JSON.stringify([sender,recipient])} className="mail-edge" replace={selected} values={{agentA:sender,agentB:recipient,message:null}} onNavigate={onOpen}
+        aria-label={`${from} to ${to}, ${count} ${count === 1 ? "message" : "messages"}. View conversation`}>
         <span>{from}</span><span className="mail-edge-line"><b>{count}</b><ArrowRight aria-hidden="true" /></span><span>{to}</span>
       </RouteLink>)}
   </section>;
 }
 
-function Thread({ api, run, mailbox, revision, connected, selected, close, onOpen }) {
+function Relationship({ api, run, mailbox, revision, connected, route, close, onOpen }) {
+  const path = params(mailbox, [["agent_a",route.agentA],["agent_b",route.agentB]]);
+  const history = useMessageHistory({api,path,mailbox,revision,connected});
+  const heading = useRef(null);
+  useLayoutEffect(() => { heading.current?.focus({preventScroll:true}); }, []);
+  const name = id => history.view?.participants?.find(person => person.id === id)?.name || (id === "coordinator" ? "Coordinator" : id.replace(/^worker:/, ""));
+  return <section className="mail-thread" aria-label="Agent conversation">
+    <header><Button variant="ghost" size="sm" onClick={close}><ArrowLeft aria-hidden="true"/>Back to map</Button>
+      <h2 ref={heading} tabIndex={-1}>{name(route.agentA)} ↔ {name(route.agentB)}</h2></header>
+    <HistoryBody history={history} label="Conversation messages" empty="No messages between these agents.">
+      <ol className="mail-list">{[...(history.view?.messages || [])].reverse().map(item =>
+        <li key={item.id}><Message {...{item,run,onOpen}}/></li>)}</ol>
+    </HistoryBody>
+  </section>;
+}
+
+function Thread({ api, run, mailbox, revision, connected, selected, close, onOpen, backLabel }) {
   const path = `${mailbox}/${encodeURIComponent(selected)}/thread`;
   const history = useMessageHistory({ api, path, mailbox, revision, connected, selected });
   const heading = useRef(null);
@@ -367,7 +383,7 @@ function Thread({ api, run, mailbox, revision, connected, selected, close, onOpe
   const pinned = focus && focus.id !== root.id && !replies.some(reply => reply.id === focus.id);
   return <section className="mail-thread" aria-label="Message thread">
     <header>
-      <Button variant="ghost" size="sm" onClick={close}><ArrowLeft aria-hidden="true" />Back to messages</Button>
+      <Button variant="ghost" size="sm" onClick={close}><ArrowLeft aria-hidden="true" />{backLabel}</Button>
       <h2 ref={heading} tabIndex={-1}>Thread</h2>
     </header>
     <HistoryBody history={history} label="Thread messages">
@@ -391,27 +407,31 @@ export default function AgentMessages({ run, route, api, connected }) {
   const focusReturn = useRef(null);
   const heading = useRef(null);
   const wasOpen = useRef(false);
+  const pair = route.mailView === "map" && !!route.agentA && !!route.agentB;
+  const panelOpen = pair || !!route.message;
   const rememberTrigger = element => {
-    if (!route.message) focusReturn.current = element;
+    if (!panelOpen) focusReturn.current = element;
   };
   useLayoutEffect(() => {
-    if (!route.message && wasOpen.current) {
+    if (!panelOpen && wasOpen.current) {
       (focusReturn.current?.isConnected ? focusReturn.current : heading.current)?.focus({preventScroll:true});
       focusReturn.current = null;
     }
-    wasOpen.current = !!route.message;
-  }, [route.message]);
+    wasOpen.current = panelOpen;
+  }, [panelOpen]);
 
-  return <section className="run-messages" aria-label="Agent messages" data-thread={!!route.message}>
+  return <section className="run-messages" aria-label="Agent messages" data-thread={panelOpen}>
     <div className="mail-main">
       <h2 ref={heading} tabIndex={-1}>Agent messages</h2>
       <div className="mail-layout" role="group" aria-label="Message view">
-        <Button size="sm" variant="outline" aria-pressed={route.mailView !== "map"} onClick={() => changeRoute({mailView:null,message:null})}><List/>Timeline</Button>
-        <Button size="sm" variant="outline" aria-pressed={route.mailView === "map"} onClick={() => changeRoute({mailView:"map",message:null})}><Network/>Map</Button>
+        <Button size="sm" variant="outline" aria-pressed={route.mailView !== "map"} onClick={() => changeRoute({mailView:null,message:null,agentA:null,agentB:null})}><List/>Timeline</Button>
+        <Button size="sm" variant="outline" aria-pressed={route.mailView === "map"} onClick={() => changeRoute({mailView:"map",message:null,agentA:null,agentB:null})}><Network/>Map</Button>
       </div>
-      {route.mailView === "map" ? <ConnectionMap {...{api,run,connected}} onOpen={rememberTrigger}/> : <Timeline key={path} {...{ path, mailbox, api, revision, connected, run, route }} onOpen={rememberTrigger} />}
+      {route.mailView === "map" ? <ConnectionMap selected={panelOpen} {...{api,run,connected}} onOpen={rememberTrigger}/> : <Timeline key={path} {...{ path, mailbox, api, revision, connected, run, route }} onOpen={rememberTrigger} />}
     </div>
-    {!!route.message && <Thread key={route.message} {...{ mailbox, api, revision, connected, run }} selected={route.message}
+    {pair && !route.message && <Relationship key={JSON.stringify([route.agentA,route.agentB])} {...{api,run,mailbox,revision,connected,route}}
+      close={() => focusReturn.current ? window.history.back() : changeRoute({agentA:null,agentB:null}, {replace:true})} onOpen={rememberTrigger}/>}
+    {!!route.message && <Thread key={route.message} backLabel={pair ? "Back to conversation" : "Back to messages"} {...{ mailbox, api, revision, connected, run }} selected={route.message}
       close={() => focusReturn.current ? window.history.back() : changeRoute({message:null}, {replace:true})} onOpen={rememberTrigger} />}
   </section>;
 }

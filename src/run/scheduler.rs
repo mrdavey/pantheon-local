@@ -148,6 +148,55 @@ impl Engine {
         }
         Ok(())
     }
+    pub(super) fn sync_chat_input(
+        &self,
+        r: &mut Value,
+        turn: &Value,
+        dir: &Path,
+        finished: bool,
+    ) -> Result<()> {
+        use crate::chat_steer::{OFFER, RECEIPT, read};
+        if !a(&r["conversation"])
+            .iter()
+            .any(|m| m["state"] == "queued" && m["steer_turn"] == turn["id"])
+        {
+            return Ok(());
+        }
+        if let Some(receipt) = read(dir, RECEIPT)?
+            && let Some(i) = find(&r["conversation"], s(&receipt, "id"))
+            && r["conversation"][i]["state"] == "queued"
+            && r["conversation"][i]["steer_turn"] == turn["id"]
+        {
+            let m = &mut r["conversation"][i];
+            match s(&receipt, "state") {
+                "accepted" => {
+                    m["state"] = json!("steered");
+                    m["in_reply_to"] = turn["task"].clone();
+                }
+                "rejected" => m["steer_turn"] = Value::Null,
+                "uncertain" | "started" if finished || receipt["state"] == "uncertain" => {
+                    m["state"] = json!("failed");
+                    m["error"] = json!(
+                        "Live delivery could not be confirmed. Check the reply before sending again."
+                    );
+                }
+                _ => return Ok(()),
+            }
+            self.save(r, "chat-input-reconciled")?;
+        }
+        if !finished
+            && r["state"] != "stopped"
+            && turn["generation"] == r["generation"]
+            && let Some(m) = a(&r["conversation"])
+                .iter()
+                .find(|m| m["state"] == "queued")
+            && m["steer_turn"] == turn["id"]
+            && !read(dir, OFFER)?.is_some_and(|offer| offer["id"] == m["id"])
+        {
+            supervisor::write_json(&dir.join(OFFER), &json!({"id":m["id"],"text":m["text"]}))?;
+        }
+        Ok(())
+    }
     fn step(&self, r: &mut Value) -> Result<()> {
         if r["state"] != "stopped" && mailbox::expire_waits(r, chrono::Utc::now().timestamp()) {
             self.save(r, "mail-wait-overdue")?;
@@ -195,7 +244,11 @@ impl Engine {
                 supervisor::stop_job(&dir)?
             }
             let current = turn["generation"] == r["generation"];
-            let Some(res) = supervisor::reception(&dir) else {
+            let received = supervisor::reception(&dir);
+            if role == "chat" {
+                self.sync_chat_input(r, &turn, &dir, received.is_some())?;
+            }
+            let Some(res) = received else {
                 if role == "worker" {
                     workers = true
                 } else if current && role != "pricing" {
@@ -423,7 +476,15 @@ impl Engine {
                 .iter()
                 .position(|m| m["state"] == "queued")
         {
-            let origin = &r["conversation"][i]["handoff"];
+            let message = &r["conversation"][i];
+            if message["steer_turn"].is_string()
+                && a(&r["turns"])
+                    .iter()
+                    .any(|t| t["id"] == message["steer_turn"] && t["state"] == "running")
+            {
+                return Ok(());
+            }
+            let origin = &message["handoff"];
             if origin.is_object() && !experiment::current_handoff(r, origin) {
                 r["conversation"][i]["state"] = json!("superseded");
                 return self.save(r, "coordinator-handoff-superseded");

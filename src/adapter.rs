@@ -659,6 +659,20 @@ mod tests {
             assert_eq!(events[1]["type"], "agent_message_chunk");
             assert_eq!(events[2]["text"], r#" answer"}"#);
         }
+        fs::write(dir.path().join("expect-steer"), "")?;
+        crate::supervisor::write_json(
+            &dir.path().join(crate::chat_steer::OFFER),
+            &json!({"id":"guide","text":"Change the example"}),
+        )?;
+        let active = json!({"profile":{"kind":"codex","executable":executable,"model":"configured-model"},
+            "role":"chat","prompt":"hello","dir":dir.path(),"attachments":[{"name":"screen.png","path":dir.path().join("screen.png")}]});
+        let result = run_job(&active, None, Some(dir.path()), |_| {});
+        assert_eq!(result["text"], r#"{"reply":"Good answer"}"#);
+        let receipt = crate::chat_steer::read(dir.path(), crate::chat_steer::RECEIPT)?.unwrap();
+        assert_eq!(
+            receipt,
+            json!({"id":"guide","session":"native-chat","turn":"t","state":"accepted"})
+        );
         let request = json!({"profile":{"kind":"codex","executable":executable,"model":"configured-model"},"session":"unavailable-chat","role":"chat","prompt":"hello","dir":dir.path()});
         assert_eq!(
             run(&request, None, |_| {})["error"],
@@ -717,6 +731,7 @@ mod tests {
                         Err(err) => return Err(err.into()),
                     }
                 };
+                connection.set_nonblocking(false)?;
                 connection.set_read_timeout(Some(Duration::from_secs(2)))?;
                 let mut reader = BufReader::new(&connection);
                 let mut line = String::new();

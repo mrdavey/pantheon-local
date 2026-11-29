@@ -295,14 +295,54 @@ fn chat_failure_releases_pending_message_without_stopping_work() -> Result<()> {
     let mut r = json!({"id":"chat","state":"working"});
     e.save(&mut r, "seed")?;
     let action = json!({"kind":"chat","text":"Why?"});
-    let mut r = e.command("chat", action.clone())?;
-    assert!(e.command("chat", action.clone()).is_err());
+    e.command("chat", action.clone())?;
+    let followup = json!({"kind":"chat","id":"followup","text":"One more question"});
+    e.command("chat", followup.clone())?;
+    let mut r = e.command("chat", followup)?;
+    assert_eq!(a(&r["conversation"]).len(), 2);
     let id = s(&r["conversation"][0], "id").to_owned();
     e.finish_chat(&mut r, &id, &json!({"error":"connection failed"}));
     e.save(&mut r, "received")?;
     assert_eq!(r["state"], "working");
     assert_eq!(r["conversation"][0]["state"], "failed");
+    assert_eq!(e.store.get("chat")?["conversation"][1]["state"], "queued");
     assert!(e.command("chat", action).is_ok());
+    Ok(())
+}
+#[test]
+fn active_codex_chat_reconciles_multiple_inputs_and_preserves_fifo_on_rejection() -> Result<()> {
+    use crate::chat_steer::{OFFER, read, record};
+    let (_temp, engine) = fixture()?;
+    let turn = json!({"id":"chat-turn","generation":1,"role":"chat","state":"running","agent":"codex","task":"parent"});
+    let mut r = json!({"id":"chat","state":"working","generation":1,"profiles":{"codex":{"kind":"codex"}},
+        "conversation":[{"id":"parent","role":"user","state":"running"}],"turns":[turn]});
+    engine.save(&mut r, "seed")?;
+    let dir = engine.jobdir(&r, "chat-turn");
+    fs::create_dir_all(&dir)?;
+    for text in ["First", "Second", "Third", "Fourth"] {
+        r = engine.command("chat", json!({"kind":"chat","text":text}))?;
+    }
+    let ids: Vec<_> = a(&r["conversation"])[1..]
+        .iter()
+        .map(|m| s(m, "id").to_owned())
+        .collect();
+    engine.sync_chat_input(&mut r, &turn, &dir, false)?;
+    assert_eq!(read(&dir, OFFER)?.unwrap()["id"], ids[0]);
+    record(&dir, &ids[0], "accepted", "session", "native")?;
+    r = engine.store.get("chat")?;
+    engine.sync_chat_input(&mut r, &turn, &dir, false)?;
+    assert_eq!(r["conversation"][1]["state"], "steered");
+    assert_eq!(read(&dir, OFFER)?.unwrap()["id"], ids[1]);
+    record(&dir, &ids[1], "uncertain", "session", "native")?;
+    engine.sync_chat_input(&mut r, &turn, &dir, false)?;
+    assert_eq!(r["conversation"][2]["state"], "failed");
+    assert_eq!(read(&dir, OFFER)?.unwrap()["id"], ids[2]);
+    record(&dir, &ids[2], "rejected", "session", "native")?;
+    engine.sync_chat_input(&mut r, &turn, &dir, false)?;
+    assert_eq!(r["conversation"][3]["state"], "queued");
+    assert!(r["conversation"][3]["steer_turn"].is_null());
+    assert_eq!(read(&dir, OFFER)?.unwrap()["id"], ids[2]);
+    assert_eq!(r["conversation"][4]["state"], "queued");
     Ok(())
 }
 #[test]

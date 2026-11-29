@@ -3,6 +3,7 @@ mod activity;
 mod adapter;
 mod agent_log;
 mod attachments;
+mod chat_steer;
 mod chat_stream;
 mod cli;
 mod compat;

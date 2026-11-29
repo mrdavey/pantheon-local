@@ -49,7 +49,7 @@ export function Loading({ children, top = false }) {
 
 export const preparingMilestones = "Coordinator is preparing milestones…";
 export const waitingForCoordinator = "Waiting for the coordinator…";
-export const pendingConversation = run => run.conversation?.find(({ state }) => state === "queued" || state === "running");
+export const pendingConversation = run => run.conversation?.find(({ state }) => state === "running") || run.conversation?.find(({ state }) => state === "queued");
 
 export function conversationLoadingMessage(run) {
   if (run.state === "stopped") return "";
