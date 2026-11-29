@@ -245,7 +245,6 @@ pub fn within_scope(path: &str, scopes: &[String]) -> bool {
 }
 
 pub fn open(path: &str, files: &[String], initialize: bool) -> Result<Repository> {
-    let mut initialized = None;
     let repo = match discover(path) {
         Ok(repo) => repo,
         Err(err) if initialize && err.to_string().contains("not a git repository") => {
@@ -275,68 +274,58 @@ pub fn open(path: &str, files: &[String], initialize: bool) -> Result<Repository
                 }
             }
             git(root, &["init", "--quiet"])?;
-            initialized = Some(canonical.join(".git"));
             discover(path)?
         }
         Err(e) => return Err(e),
     };
-    let establish = || -> Result<Repository> {
-        if !repo.head.is_empty() {
-            ensure!(
-                files.is_empty(),
-                "initial files are only accepted on an unborn branch"
-            );
-            return Ok(repo);
-        }
-        ensure!(initialize, "initialize or commit a base before starting");
+    if !repo.head.is_empty() {
         ensure!(
-            git(&repo.root, &["ls-files", "-z"])?.is_empty(),
-            "create the initial commit in Git to preserve your staged work"
+            files.is_empty(),
+            "initial files are only accepted on an unborn branch"
         );
-        if files.is_empty() {
-            check_initial_files(
-                git_command(&repo.root),
-                &repo.root,
-                &fs::canonicalize(path)?,
-            )?;
-        }
-        let scratch = tempfile::tempdir()?;
-        let indexed = |args: &[&str]| {
-            output(
-                git_command(&repo.root)
-                    .env("GIT_INDEX_FILE", scratch.path().join("index"))
-                    .args(args),
-            )
-        };
-        validate_import_paths(&repo.root, files)?;
-        if !files.is_empty() {
-            let mut args = vec!["--literal-pathspecs", "add", "--"];
-            args.extend(files.iter().map(String::as_str));
-            indexed(&args)?;
-        }
-        indexed(&[
-            "commit",
-            "--quiet",
-            "--allow-empty",
-            "-m",
-            "Establish the project base",
-        ])?;
-        if !files.is_empty() {
-            let mut args = vec!["--literal-pathspecs", "reset", "--quiet", "HEAD", "--"];
-            args.extend(files.iter().map(String::as_str));
-            git(&repo.root, &args)?;
-        }
-        discover(path)
-    };
-    match establish() {
-        Ok(repo) => Ok(repo),
-        Err(err) => {
-            if let Some(git_dir) = initialized {
-                let _ = fs::remove_dir_all(git_dir);
-            }
-            Err(err)
-        }
+        return Ok(repo);
     }
+    ensure!(initialize, "initialize or commit a base before starting");
+    ensure!(
+        git(&repo.root, &["ls-files", "-z"])?.is_empty(),
+        "create the initial commit in Git to preserve your staged work"
+    );
+    if files.is_empty() {
+        check_initial_files(
+            git_command(&repo.root),
+            &repo.root,
+            &fs::canonicalize(path)?,
+        )?;
+    }
+    let scratch = tempfile::tempdir()?;
+    let indexed = |args: &[&str]| {
+        output(
+            git_command(&repo.root)
+                .env("GIT_INDEX_FILE", scratch.path().join("index"))
+                .args(args),
+        )
+    };
+    validate_import_paths(&repo.root, files)?;
+    if !files.is_empty() {
+        let mut args = vec!["--literal-pathspecs", "add", "--"];
+        args.extend(files.iter().map(String::as_str));
+        indexed(&args)?;
+    }
+    indexed(&[
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "Establish the project base",
+    ])?;
+    if !files.is_empty() {
+        let mut args = vec!["--literal-pathspecs", "reset", "--quiet", "HEAD", "--"];
+        args.extend(files.iter().map(String::as_str));
+        git(&repo.root, &args).map_err(|err| anyhow::anyhow!(
+            "The first commit was saved. Restore the selected index entries from HEAD after resolving this Git error, then retry without initial import files. {err}"
+        ))?;
+    }
+    discover(path)
 }
 
 pub fn clone_repo(source: &str, dir: &str, base: &str, branch: &str) -> Result<()> {
@@ -546,10 +535,14 @@ pub fn merge(dir: &str, sha: &str) -> Result<()> {
     Ok(())
 }
 pub fn diff(dir: &str, base: &str, sha: &str) -> Result<String> {
-    const LIMIT: usize = 256 * 1024;
+    git_excerpt(dir, &["diff", "--no-ext-diff", base, sha, "--"], 256 * 1024)
+}
+
+// Stop Git once the displayed prefix is available, even for large trees and blobs.
+fn git_excerpt(dir: &str, args: &[&str], limit: usize) -> Result<String> {
     let mut errors = tempfile::tempfile()?;
     let mut child = git_command(dir)
-        .args(["diff", "--no-ext-diff", base, sha, "--"])
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(errors.try_clone()?)
         .spawn()?;
@@ -558,16 +551,16 @@ pub fn diff(dir: &str, base: &str, sha: &str) -> Result<String> {
         .stdout
         .take()
         .context("missing Git output")?
-        .take(LIMIT as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut buffer);
-    let truncated = buffer.len() > LIMIT;
+    let truncated = buffer.len() > limit;
     if truncated || read.is_err() {
         let _ = child.kill();
     }
     let status = child.wait()?;
     read?;
     if truncated {
-        buffer.truncate(LIMIT);
+        buffer.truncate(limit);
         return Ok(format!(
             "{}\n[display truncated]\n",
             String::from_utf8_lossy(&buffer)
@@ -578,7 +571,8 @@ pub fn diff(dir: &str, base: &str, sha: &str) -> Result<String> {
         let mut message = Vec::new();
         errors.take(8192).read_to_end(&mut message)?;
         bail!(
-            "git diff failed: {}",
+            "git {} failed: {}",
+            args[0],
             String::from_utf8_lossy(&message).trim_end()
         );
     }
@@ -679,15 +673,28 @@ pub fn land(repo: &str, reference: &str, base: &str, candidate: &str) -> Result<
     git(repo, &["update-ref", reference, candidate, base])?;
     Ok(())
 }
-pub fn files(dir: &str, base: &str) -> Result<String> {
-    git(dir, &["ls-tree", "-r", "--name-only", base])
+pub fn planning_files(dir: &str, base: &str, subdir: &str) -> Result<String> {
+    let subdir = if subdir.is_empty() { "." } else { subdir };
+    git_excerpt(
+        dir,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            base,
+            "--",
+            subdir,
+        ],
+        12_000,
+    )
 }
 pub fn fetch(dir: &str, source: &str, sha: &str) -> Result<()> {
     git(dir, &["fetch", "--quiet", "--no-tags", "--", source, sha])?;
     Ok(())
 }
-pub fn read_blob(dir: &str, base: &str, path: &str) -> Result<String> {
-    git(dir, &["show", &format!("{base}:{path}")])
+pub fn planning_guidance(dir: &str, base: &str, path: &str) -> Result<String> {
+    git_excerpt(dir, &["cat-file", "blob", &format!("{base}:{path}")], 2_000)
 }
 pub fn check_snapshot(dir: &str, expected: &str) -> Result<()> {
     ensure!(

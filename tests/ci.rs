@@ -280,6 +280,12 @@ fn routes_multiple_targets_shared_sources_and_platforms() -> Result<()> {
     assert_eq!(scope["browser"], true);
 
     fixture.base = common::git(&repo, &["rev-parse", "HEAD"])?;
+    fixture.commit("scripts/ci/verify-package.sh", "#!/bin/sh")?;
+    let scope: Value = serde_json::from_str(&fixture.plan()?["scope"])?;
+    assert_eq!(scope["tests"], json!(["test:ci"]));
+    assert_eq!(scope["package"], json!(["ubuntu-24.04", "macos-latest"]));
+
+    fixture.base = common::git(&repo, &["rev-parse", "HEAD"])?;
     fixture.commit("tests/browser/mod.rs", "// shared ChromeDriver client")?;
     let scope: Value = serde_json::from_str(&fixture.plan()?["scope"])?;
     assert_eq!(
@@ -334,5 +340,61 @@ fn discovers_new_cargo_targets_and_handles_removals_and_unknown_inputs() -> Resu
     fixture.commit("future-tool.config", "unknown")?;
     let scope: Value = serde_json::from_str(&fixture.plan()?["scope"])?;
     assert_eq!(scope["lint"], json!(["*"]));
+    Ok(())
+}
+
+#[test]
+fn archive_verification_requires_the_matching_checksum_before_running_suites() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let name = "pantheon-local-fixture";
+    let archive = format!("{name}.tar.gz");
+    let bin = root.join("bin");
+    let suites = root.join(name).join("tests");
+    fs::create_dir(&bin)?;
+    fs::create_dir_all(&suites)?;
+    let marker = root.join("ran");
+    for suite in ["e2e", "experiments"] {
+        let path = suites.join(suite);
+        fs::write(&path, "#!/bin/sh\necho ran >> \"$MARKER\"\n")?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    assert!(
+        Command::new("tar")
+            .current_dir(root)
+            .arg("-czf")
+            .arg(bin.join(&archive))
+            .arg(name)
+            .status()?
+            .success()
+    );
+    let digest = hex::encode(Sha256::digest(fs::read(bin.join(&archive))?));
+    let checksum = bin.join(format!("{archive}.sha256"));
+    let verify = || {
+        Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/ci/verify-package.sh"))
+            .current_dir(root)
+            .env("MARKER", &marker)
+            .output()
+    };
+    assert!(!verify()?.status.success());
+    fs::copy(bin.join(&archive), bin.join("other.gz"))?;
+    for wrong in [
+        format!("{}  {archive}\n", "0".repeat(64)),
+        format!("{digest}  other.gz\n"),
+    ] {
+        fs::write(&checksum, wrong)?;
+        assert!(!verify()?.status.success());
+    }
+    assert!(!marker.exists());
+    fs::write(checksum, format!("{digest}  {archive}\n"))?;
+    let result = verify()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(marker)?.lines().count(), 3);
     Ok(())
 }

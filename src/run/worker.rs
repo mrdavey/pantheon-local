@@ -51,32 +51,31 @@ impl Engine {
         let dir = self.integration(r);
         let base = work_base(r);
         let subdir = s(&r["repo"], "Subdir");
-        let files = project::files(&dir, base)
-            .unwrap_or_default()
-            .chars()
-            .take(12000)
-            .collect();
+        let files = project::planning_files(&dir, base, subdir)?;
+        let selected = Path::new(if subdir == "." { "" } else { subdir });
+        let ancestors: Vec<_> = selected.ancestors().collect();
+        let names = ancestors
+            .into_iter()
+            .rev()
+            .map(|path| path.join("AGENTS.md"))
+            .chain(
+                [
+                    "README.md",
+                    "package.json",
+                    "Makefile",
+                    "Cargo.toml",
+                    "go.mod",
+                    "pyproject.toml",
+                    ".swarm.json",
+                ]
+                .into_iter()
+                .map(|name| selected.join(name)),
+            );
         let mut guidance = String::new();
-        for name in [
-            "AGENTS.md",
-            "README.md",
-            "package.json",
-            "Makefile",
-            "Cargo.toml",
-            "go.mod",
-            "pyproject.toml",
-            ".swarm.json",
-        ] {
-            let path = if subdir == "." {
-                name.to_owned()
-            } else {
-                format!("{subdir}/{name}")
-            };
-            if let Ok(text) = project::read_blob(&dir, base, &path) {
-                guidance += &format!(
-                    "\n[{path}]\n{}\n",
-                    text.chars().take(2000).collect::<String>()
-                );
+        for path in names {
+            let relative = path.to_string_lossy();
+            if let Ok(text) = project::planning_guidance(&dir, base, &relative) {
+                guidance += &format!("\n[{relative}]\n{text}\n");
             }
         }
         let inp = &r["input"];

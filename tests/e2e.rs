@@ -470,3 +470,21 @@ fn coordinator_recovers_blocked_workers_without_operator_input() -> Result<()> {
     assert!(activity.iter().any(|r| r["role"] == "eval"));
     Ok(())
 }
+
+#[test]
+#[ignore = "runs against the extracted release archive"]
+fn packaged_guides_resolve_local_and_source_links() -> Result<()> {
+    let guide = fs::read_to_string("docs/agent-adapters.md")?;
+    let source_link = format!(
+        "](https://github.com/mrdavey/pantheon-local/blob/v{}/src/adapter.rs)",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(guide.contains(&source_link));
+    assert!(guide.contains("](../examples/profiles.json)"));
+    assert!(Path::new("examples/profiles.json").is_file());
+    let start = fs::read_to_string("START-HERE.md")?;
+    assert!(start.contains("](README.md#build-from-source)"));
+    assert!(start.contains("](docs/model-routing.md)"));
+    assert!(Path::new("docs/model-routing.md").is_file());
+    Ok(())
+}

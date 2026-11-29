@@ -21,14 +21,14 @@ For live qualification, set `SWARM_NATIVE_PROFILES` to your profiles file, `SWAR
 
 ## Release archives
 
-Pushing a `vX.Y.Z` tag matching `Cargo.toml` publishes the macOS archive and its SHA-256 checksum to GitHub Releases. To build a release locally on Linux or macOS, check out the desired tag, install jq and the build tools listed in the README, and run these commands from the repository root.
+Pushing a `vX.Y.Z` tag matching `Cargo.toml` publishes the macOS archive and its SHA-256 checksum to GitHub Releases. To build a release locally on Linux or macOS, check out the desired tag, install the build tools listed in the README, and run these commands from the repository root.
 
 ```sh
 ./scripts/package.sh
 ./scripts/ci/verify-package.sh
 ```
 
-The archive and checksum are in `bin/`. Verification extracts the archive and runs its bundled end-to-end and experiment tests.
+The archive and checksum are in `bin/`. Verification checks the SHA-256 digest and archive filename before extracting the archive and running its bundled end-to-end and experiment tests. Packaged guides keep links to included files local and link to other source files at the matching release tag.
 
 ## CI selection
 

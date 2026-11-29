@@ -702,6 +702,10 @@ fn compare(h: &Harness) -> Result<()> {
     b.text("Eval suite").click()?;
     b.text("latency must be at most 5 ms").visible()?;
     h.click("Close dialog")?;
+    b.text("Project eval cases").click()?;
+    b.text("No saved cases for this project.").visible()?;
+    b.key("\u{e00c}")?;
+    h.button("Project eval cases").focused()?;
     let balanced = h.button("balanced, 7 relevance (hits)");
     balanced.focus()?;
     balanced.focused()?;
@@ -748,6 +752,36 @@ fn compare(h: &Harness) -> Result<()> {
     h.click("Evaluation tools")?;
     b.text("Project eval cases").click()?;
     b.text("Exact title lookup should survive.").visible()?;
+    h.click("Close dialog")?;
+    // Another run can add project cases while this experiment stays open.
+    // Fill the remainder of the daemon's 100-record page in the temporary store.
+    let mut db = rusqlite::Connection::open(h.svc.state.join("swarm.sqlite"))?;
+    let tx = db.transaction()?;
+    let project: String =
+        tx.query_row("SELECT project FROM cases LIMIT 1", [], |row| row.get(0))?;
+    for n in 2..=100 {
+        let id = format!("case-{n}");
+        let entry = json!({"id":id, "revision":1, "scenario":format!("Saved scenario {n}"), "state":"proposed"});
+        tx.execute(
+            "INSERT INTO cases (project,id,revision,body) VALUES (?1,?2,1,?3)",
+            rusqlite::params![project, id, serde_json::to_vec(&entry)?],
+        )?;
+    }
+    tx.commit()?;
+    b.text("Project eval cases").click()?;
+    b.text("Saved scenario 100").visible()?;
+    h.proxy.inject(Once::ProjectCasesFailure);
+    h.click("Load older revisions")?;
+    b.role("alert", "").contains("Temporarily unavailable")?;
+    b.text("Saved scenario 100").visible()?;
+    h.click("Reload cases")?;
+    h.button("Reload cases").absent()?;
+    h.button("Load older revisions").absent()?;
+    b.text("Exact title lookup should survive.").visible()?;
+    h.click("Close dialog")?;
+    b.text("Project run history").click()?;
+    b.role("dialog", "Project run history")
+        .contains("Measure approaches")?;
     h.click("Close dialog")?;
     h.click("Improve this version")?;
     b.role("checkbox", "fast").checked(true)?;

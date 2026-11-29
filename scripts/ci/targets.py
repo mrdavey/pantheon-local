@@ -39,7 +39,8 @@ OWNERS = {
     "web-check": ("scripts/ci/check-web.sh",),
     "web": ("web/*", ".npmrc"),
     "mac-package": ("scripts/open-pantheon-local.command", ".github/workflows/release.yml"),
-    "package": ("scripts/package.sh", "scripts/ci/verify-package.sh"),
+    "package": ("scripts/package.sh", "scripts/package-files.mjs"),
+    "package-verify": ("scripts/ci/verify-package.sh",),
     "unit-source": ("src/run/tests.rs",),
     "unknown": ("src/lib.rs", "src/bin/*"),
     BIN: ("src/*",),
@@ -83,6 +84,8 @@ class Targets:
             runtime = {BIN} if target.startswith("test:") and target != "test:ci" else set()
             dependencies = set().union(*(self.sources.get(f, {f}) for f in fixtures))
             self.tests[target] = sources | dependencies | runtime
+            if target == "test:ci":
+                self.tests[target].add("package-verify")
 
     def owner(self, path):
         p = PurePosixPath(path)
@@ -136,7 +139,7 @@ class Targets:
             plan["browser"] = True
         if owners & {"web", "web-check"}:
             plan["web"] = True
-        if owners & {"package", "cargo"}:
+        if owners & {"package", "package-verify", "cargo"}:
             plan["package"] = list(PLATFORMS)
         elif "mac-package" in owners:
             plan["package"] = [MAC]
@@ -164,7 +167,7 @@ class Targets:
             return common | {"format", "cargo"}
         if check == "package":
             launcher = {"mac-package"} if MAC in scope["package"] else set()
-            return common | launcher | {"package", "cargo", BIN, "archive-docs", "web",
+            return common | launcher | {"package", "package-verify", "cargo", BIN, "archive-docs", "web",
                              "sample", "common", "example-helper", "webdriver",
                              "test:e2e", "test:experiments"} | self.examples
         groups = self.tests if check in {"tests", "browser"} else self.sources

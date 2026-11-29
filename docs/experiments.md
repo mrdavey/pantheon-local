@@ -18,7 +18,7 @@ To compare previews using human judgment, set a `rubric` and a `preview` command
 
 Pantheon applies coordinator-proposed suite revisions automatically during an active run. Use **Evaluation tools → Eval suite** to review or edit the suite. If you revise it from the CLI while review is paused, checks wait until you resume. A threshold change can reuse matching samples. Changes to what was measured require new evidence. **Measurements** shows how metrics vary across samples or rounds. Use **Compare case results** to inspect observations and errors behind the scores.
 
-When you spot a missed edge case, choose **Give feedback** in **Experiment**. The coordinator can save it under **Evaluation tools → Project eval cases**. It becomes part of a run’s checks when an active suite references it.
+When you spot a missed edge case, choose **Give feedback** in **Experiment**. The coordinator can save it under **Evaluation tools → Project eval cases**. It becomes part of a run’s checks when an active suite references it. Reopen **Project eval cases** or **Project run history** to see the latest project records. Use **Load older revisions** or **Load older runs** to continue through the list.
 
 To follow a problem across the run, open **Activity Log** and select **Failure recovery** under activity type. Open an entry for the evidence, source log and coordinator decision. **Explain this** sends that record to coordinator chat.
 

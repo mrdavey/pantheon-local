@@ -26,6 +26,7 @@ pub enum Once {
     DestinationsFailure,
     DestinationsSuccess,
     EvidenceFailure,
+    ProjectCasesFailure,
     MailFailure,
     SnapshotRace,
     CombinationRace,
@@ -153,6 +154,7 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
                 Once::DestinationsFailure | Once::DestinationsSuccess => {
                     path == "/api/destinations"
                 }
+                Once::ProjectCasesFailure => path.ends_with("/cases"),
                 Once::EvidenceFailure => path.contains("/evidence/"),
                 Once::MailFailure => path.ends_with("/messages"),
                 Once::CombinationRace => parts.method == "POST" && cmd["kind"] == "combine",
@@ -177,6 +179,7 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
             | Once::LogFailure
             | Once::SnapshotFailure
             | Once::EvidenceFailure
+            | Once::ProjectCasesFailure
             | Once::MailFailure
             | Once::DestinationsFailure,
         ) => {
