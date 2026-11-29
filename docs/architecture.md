@@ -16,6 +16,8 @@ The Agents tab builds its roster from saved profiles, milestones and turns. Pant
 
 The supervisor stores child logs under the originating turn. Claude stream messages carry a parent tool-use ID. ACP child updates use an announced session ID. Codex reports child thread IDs, and the supervisor archives public output from matching local rollouts after verifying the parent association. A child result can be available by itself. These records stay in the local state directory until run deletion, and finished runs can be read without access to a provider or its session files. Older runs retain their existing turn logs.
 
+The [direct agent messaging proposal](agent-messaging.md) describes how the coordinator, workers and subagents could exchange and acknowledge messages during a run.
+
 Commands with a request ID can be retried after a lost response. The receipt covers the selected activity for chat and the replacement for a superseded milestone. Older receipts use the saved conversation or milestone to check that choice.
 
 A chat command can reference one milestone (`task`), implementation (`candidate`), or activity (`turn`) from the same run. For an activity, the daemon resolves the turn ID and sends its role, agent, status, timing, and up to 12 recent log excerpts to the coordinator. The Activity Log’s coordinator filter includes planning, review, repair, pricing, and conversation turns even when a worker shares the coordinator’s profile.
