@@ -135,6 +135,10 @@ pub fn probe(p: &Value, state: Option<&Path>) -> Result<String> {
     ensure!(ok, "{} version probe failed", binary(p));
     Ok(version)
 }
+pub(crate) fn supports_codex_live_mail(profile: &Value, state: &Path) -> bool {
+    probe(profile, Some(state)).is_ok_and(|version| codex_mail::supports_version(&version))
+}
+
 pub fn availability(p: &Value, state: Option<&Path>) -> Value {
     let state = if validate(p).is_err() {
         "invalid"

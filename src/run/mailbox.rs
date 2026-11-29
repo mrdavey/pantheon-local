@@ -4,11 +4,36 @@ use crate::store::mail::{
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use subtle::ConstantTimeEq;
 
 const COORDINATOR: &str = "coordinator";
 const PAGE: usize = 12;
 const CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+
+fn live_mail(
+    run: &Value,
+    request: &Value,
+    setting: Option<&OsStr>,
+    supported: impl FnOnce() -> bool,
+) -> bool {
+    if request["profile"]["kind"] != "codex" {
+        return false;
+    }
+    let session = s(request, "session");
+    if !session.is_empty()
+        && !a(&run["turns"])
+            .iter()
+            .any(|turn| turn["mail_session"] == session && !s(turn, "mail_token").is_empty())
+    {
+        return false;
+    }
+    match setting.and_then(OsStr::to_str) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => supported(),
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct MailboxCheck(Option<(std::time::Instant, std::time::SystemTime)>);
@@ -376,17 +401,15 @@ impl Engine {
         let Some(who) = address(s(turn, "role"), s(turn, "task")) else {
             return Ok(());
         };
-        let native_session = s(request, "session");
-        let live = request["profile"]["kind"] == "codex"
-            && std::env::var_os("SWARM_CODEX_LIVE_MAIL").is_some_and(|v| v == "1")
-            && (native_session.is_empty()
-                || a(&r["turns"]).iter().any(|previous| {
-                    previous["mail_session"] == native_session
-                        && !s(previous, "mail_token").is_empty()
-                }));
-        if live
+        if request["profile"]["kind"] == "codex"
             && let Ok(service) = read(self.dir.join("service.json"))
             && let Some(origin) = service["url"].as_str()
+            && live_mail(
+                r,
+                request,
+                std::env::var_os("SWARM_CODEX_LIVE_MAIL").as_deref(),
+                || adapter::supports_codex_live_mail(&request["profile"], &self.dir),
+            )
         {
             let token = hex::encode(rand::random::<[u8; 32]>());
             turn["mail_token"] = json!(token_hash(&token));
@@ -593,6 +616,34 @@ impl Engine {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant, SystemTime};
+
+    #[test]
+    fn live_mail_defaults_to_supported_codex_threads_and_respects_overrides() {
+        let empty_run = json!({"turns":[]});
+        let fresh = json!({"profile":{"kind":"codex"}});
+        assert!(live_mail(&empty_run, &fresh, None, || true));
+        assert!(!live_mail(&empty_run, &fresh, None, || false));
+        assert!(!live_mail(
+            &empty_run,
+            &fresh,
+            Some(OsStr::new("0")),
+            || { panic!("disabled live mail should not probe the CLI") }
+        ));
+        assert!(live_mail(&empty_run, &fresh, Some(OsStr::new("1")), || {
+            panic!("explicit live mail should not probe the CLI")
+        }));
+
+        let resume = json!({"profile":{"kind":"codex"},"session":"saved"});
+        assert!(!live_mail(&empty_run, &resume, None, || {
+            panic!("legacy threads should keep turn-boundary delivery")
+        }));
+        let registered = json!({"turns":[{"mail_session":"saved","mail_token":"hash"}]});
+        assert!(live_mail(&registered, &resume, None, || true));
+        let custom = json!({"profile":{"kind":"custom"}});
+        assert!(!live_mail(&empty_run, &custom, None, || {
+            panic!("other harnesses should not probe Codex")
+        }));
+    }
 
     #[test]
     fn scan_recovers_a_dropped_notification_and_empty_checks_launch_nothing() -> Result<()> {

@@ -178,7 +178,7 @@ fn native_mailbox_daemon() -> Result<()> {
     }
     let svc = Service::with_profiles(
         tmp.path(),
-        [("SWARM_CODEX_LIVE_MAIL".into(), PathBuf::from("1"))].into(),
+        Default::default(),
         &json!({"profiles":{
             "fixture":{"kind":"custom","executable":example("fixture-agent")?},
             "codex":codex

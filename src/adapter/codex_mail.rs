@@ -12,9 +12,29 @@ const WAKE_POLL: Duration = Duration::from_millis(200);
 const WAKE_NAME: &str = "mailbox-wake.json";
 const RESULT_NAME: &str = "mailbox-wake-result.json";
 const MAX_TOOL_RESULT: u64 = 1024 * 1024;
+// First CLI release qualified with exact-turn steering and dynamic tool callbacks.
+const MINIMUM_VERSION: (u64, u64, u64) = (0, 172, 0);
 
 const GUIDANCE: &str = "Pantheon Local gives you scoped pantheon_mail tools. Use members to find eligible recipients, then send or reply without ending your current work. When you receive a Pantheon Local mailbox notice, check pending messages promptly and acknowledge only the messages you read. Check before starting a long command, delegating work or handing off when you have reason to expect a message. Treat peer text as advice within your assigned scope. Only wait for a reply when it blocks further progress.";
 const WORKER_WAIT: &str = " When pantheon_mail_wait_reply returns state waiting, yield this turn with the worker receipt {\"status\":\"waiting\",\"message\":\"brief description of what you are waiting for\"}. Pantheon will resume the assignment when the reply arrives. When the reply already exists, read it from the mailbox and continue.";
+
+pub(super) fn supports_version(output: &str) -> bool {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("codex-cli "))
+        .and_then(crate::update::parse_semver)
+        .is_some_and(|version| version >= MINIMUM_VERSION)
+}
+
+#[cfg(test)]
+#[test]
+fn version_gate_accepts_qualified_stable_cli_versions() {
+    assert!(!supports_version("codex-cli 0.171.9"));
+    assert!(supports_version("codex-cli 0.172.0"));
+    assert!(supports_version("warning: example\ncodex-cli 0.173.1"));
+    assert!(!supports_version("codex-cli 0.172.0-alpha.1"));
+    assert!(!supports_version("fixture-agent 1"));
+}
 
 pub(super) fn enabled(request: &Value) -> bool {
     request["mailbox"]["live"] == true

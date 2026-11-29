@@ -43,7 +43,7 @@ fn endpoint() -> Option<String> {
     }
 }
 
-fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     let s = raw.trim().trim_start_matches(['v', 'V']);
     let s = s.split('+').next()?;
     if s.contains('-') {
