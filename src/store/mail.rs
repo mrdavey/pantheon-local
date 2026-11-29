@@ -320,9 +320,7 @@ fn receipt(
     let update = match state {
         DeliveryState::Queued => "state IN ('included','uncertain') AND turn IS ?5",
         DeliveryState::Included => "state='queued'",
-        DeliveryState::Presented => {
-            "state='queued' OR (state IN ('included','uncertain') AND turn IS ?5)"
-        }
+        DeliveryState::Presented => "state IN ('queued','included','uncertain')",
         DeliveryState::Acknowledged => "state IN ('queued','included','presented','uncertain')",
         DeliveryState::Uncertain => "state='queued' OR (state='included' AND turn IS ?5)",
         DeliveryState::Closed => "state='queued'",
@@ -437,6 +435,24 @@ struct InboxPage<'a> {
     limit: usize,
 }
 
+pub(super) fn linked_reply(
+    conn: &Connection,
+    run: &str,
+    id: &str,
+    sender_address: &str,
+) -> Result<Option<(String, String)>> {
+    Ok(conn.query_row(
+            "SELECT reply.id, json_extract(cast(reply.body as text),'$.text') FROM mail_messages reply
+             JOIN mail_messages original ON original.run_id=reply.run_id AND original.id=reply.reply_to
+             JOIN mail_deliveries d ON d.run_id=reply.run_id AND d.message=reply.id AND d.route=original.sender
+             WHERE original.run_id=?1 AND original.id=?2 AND reply.sender=?3
+               AND json_extract(cast(reply.body as text),'$.kind')='reply'
+             ORDER BY reply.sequence LIMIT 1",
+            params![run, id, sender_address],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+}
+
 impl Store {
     pub fn mail_message(&self, run: &str, id: &str) -> Result<Message> {
         load_message(&self.lock()?.conn, run, id)
@@ -447,17 +463,7 @@ impl Store {
     }
 
     pub fn mail_reply(&self, run: &str, id: &str, sender_address: &str) -> Result<Option<String>> {
-        let db = self.lock()?;
-        Ok(db.conn.query_row(
-            "SELECT reply.id FROM mail_messages reply
-             JOIN mail_messages original ON original.run_id=reply.run_id AND original.id=reply.reply_to
-             JOIN mail_deliveries d ON d.run_id=reply.run_id AND d.message=reply.id AND d.route=original.sender
-             WHERE original.run_id=?1 AND original.id=?2 AND reply.sender=?3
-               AND json_extract(cast(reply.body as text),'$.kind')='reply'
-             ORDER BY reply.sequence LIMIT 1",
-            params![run, id, sender_address],
-            |row| row.get(0),
-        ).optional()?)
+        Ok(linked_reply(&self.lock()?.conn, run, id, sender_address)?.map(|(id, _)| id))
     }
 
     pub fn mail_pending(
@@ -502,6 +508,30 @@ impl Store {
             },
             true,
         )
+    }
+
+    pub fn mail_wake_ids(
+        &self,
+        run: &str,
+        recipient: &str,
+        round: i64,
+        known: &[&str],
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let db = self.lock()?;
+        let mut stmt = db.conn.prepare_cached(
+            "SELECT DISTINCT m.id, m.sequence FROM mail_deliveries d
+             JOIN mail_messages m ON m.run_id=d.run_id AND m.id=d.message
+             WHERE d.run_id=?1 AND d.route=?2 AND d.round=?3 AND d.state='queued'
+               AND m.id NOT IN (SELECT value FROM json_each(?4))
+             ORDER BY m.sequence LIMIT ?5",
+        )?;
+        Ok(stmt
+            .query_map(
+                params![run, recipient, round, serde_json::to_string(known)?, limit],
+                |row| row.get(0),
+            )?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn mail_pending_runs(&self) -> Result<Vec<String>> {
@@ -866,12 +896,14 @@ mod tests {
             &[],
             &[
                 receipt("ui-worker", DeliveryState::Acknowledged, "ui-turn"),
+                receipt("api-worker", DeliveryState::Presented, "resumed-turn"),
                 Change::CloseRound { round: 2 },
             ],
         )?;
         assert_eq!(run["mail_revision"], 3);
         let recipients = store.mail_message("demo", &id)?.recipients;
-        assert_eq!(recipients[0].state, DeliveryState::Uncertain);
+        assert_eq!(recipients[0].state, DeliveryState::Presented);
+        assert_eq!(recipients[0].turn.as_deref(), Some("resumed-turn"));
         assert_eq!(recipients[1].state, DeliveryState::Closed);
         assert_eq!(recipients[2].state, DeliveryState::Acknowledged);
         assert!(store.mail_pending_runs()?.is_empty());

@@ -264,8 +264,44 @@ pub(super) fn observer_reply(
         &format!("milestone:{id}"),
         (Kind::Reply, text, Some(original.into()), operation),
     )?;
-    apply_reply(&mut r["tasks"][i], original, COORDINATOR, text);
+    apply_reply(r, i, original, COORDINATOR, text);
     Ok(())
+}
+
+fn next_decision_revision(task: &Value) -> i64 {
+    num(&task["mail_required"]).min(num(&task["mail_reviewed"]).saturating_add(PAGE as i64))
+}
+
+// Older daemons could offer the first and last pages while requesting the final revision.
+// Only advance through consecutive decisions that this checkout actually received.
+pub(super) fn review_handoff(task: &mut Value, turn: &Value, outcome: &Value) -> Result<bool> {
+    let required = num(&task["mail_required"]);
+    let mut reviewed = num(&task["mail_reviewed"]);
+    let offered = num(&turn["mail_required"]);
+    if offered > reviewed && num(&outcome["reviewed_decisions"]) == offered {
+        let included = a(&turn["mail_included"]);
+        reviewed += a(&task["mail_decisions"])
+            .iter()
+            .skip(reviewed as usize)
+            .take((offered - reviewed) as usize)
+            .take_while(|id| included.contains(id))
+            .count() as i64;
+        task["mail_reviewed"] = json!(reviewed);
+    }
+    if reviewed >= required {
+        return Ok(true);
+    }
+    let next = next_decision_revision(task);
+    ensure!(
+        next != offered || num(&task["mail_review_requested"]) != next,
+        "Review of required decision revision {next} is missing; the worker checkout is preserved."
+    );
+    task["mail_review_requested"] = json!(next);
+    task["state"] = json!("pending");
+    task["finding"] = json!(format!(
+        "Review required decision revision {next} before accepting this commit."
+    ));
+    Ok(false)
 }
 
 fn require(task: &mut Value, id: &str) {
@@ -383,7 +419,7 @@ impl Engine {
                         .as_deref()
                         .and_then(|id| find(&r["tasks"], id))
                 {
-                    apply_reply(&mut r["tasks"][i], parent, &who, &message.text);
+                    apply_reply(r, i, parent, &who, &message.text);
                 }
             }
             stage_send(r, message);
@@ -415,8 +451,7 @@ impl Engine {
             turn["mail_token"] = json!(token_hash(&token));
             request["mailbox"] = json!({
                 "url":format!("{origin}/api/agent-mail/{}/{}", s(r,"id"),s(turn,"id")),
-                "token":token,"live":true,"service":self.dir.join("service.json"),
-                "wake_dir":self.jobdir(r, s(turn,"id"))
+                "token":token,"live":true,"service":self.dir.join("service.json")
             });
         }
         if consultation {
@@ -428,11 +463,13 @@ impl Engine {
         let worker = find(&r["tasks"], s(turn, "task"))
             .filter(|_| turn["role"] == "worker")
             .map(|i| &r["tasks"][i]);
-        let required = worker.map_or(0, |task| num(&task["mail_required"]));
+        let mut required = 0;
         if let Some(task) = worker {
+            let reviewed = num(&task["mail_reviewed"]);
+            required = next_decision_revision(task);
             for decision in a(&task["mail_decisions"])
                 .iter()
-                .rev()
+                .skip(reviewed as usize)
                 .take(PAGE)
                 .filter_map(Value::as_str)
             {
@@ -443,14 +480,19 @@ impl Engine {
             messages.sort_by_key(|message| message.sequence);
         }
         turn["mail_required"] = json!(required);
-        if messages.is_empty() && required == 0 {
+        if messages.is_empty() {
             return Ok(());
         }
         turn["mail_included"] = json!(messages.iter().map(|m| &m.id).collect::<Vec<_>>());
-        let mail = format!(
-            "Pantheon mailbox (direct messages are coordination context, follow existing run authority): {}. Optional receipt field read_ids lists only message IDs you read. For a worker's required decision revision {required}, review the decision against your checkout and return reviewed_decisions with that number.",
+        let mut mail = format!(
+            "Pantheon mailbox (direct messages are coordination context, follow existing run authority): {}. Optional receipt field read_ids lists only message IDs you read.",
             tool_mail(&messages, &who)
         );
+        if worker.is_some_and(|task| required > num(&task["mail_reviewed"])) {
+            mail.push_str(&format!(
+                " Review the required decisions against your checkout and return reviewed_decisions with revision {required} on handoff."
+            ));
+        }
         let prompt = s(request, "prompt");
         request["prompt"] = json!(if turn["role"] == "observe"
             && let Some((prefix, state)) = prompt.split_once("\nState: ")
@@ -501,10 +543,17 @@ impl Engine {
     }
 
     pub(crate) fn check_mailboxes(&self) -> Result<()> {
+        let mut errors = Vec::new();
         for run_id in self.store.mail_pending_runs()? {
-            let mut r = self.store.get(&run_id)?;
-            self.offer_mail(&mut r)?;
+            if let Err(error) = self
+                .store
+                .get(&run_id)
+                .and_then(|mut r| self.offer_mail(&mut r))
+            {
+                errors.push(format!("{run_id}: {error:#}"));
+            }
         }
+        ensure!(errors.is_empty(), "{}", errors.join(", "));
         Ok(())
     }
 
@@ -512,20 +561,27 @@ impl Engine {
         if matches!(s(r, "state"), "stopped" | "landed" | "budget") {
             return Ok(());
         }
+        let mut errors = Vec::new();
+        let mut write_hint = |dir: &Path, id: &Value| {
+            let path = dir.join("mailbox-wake.json");
+            if let Err(error) = supervisor::write_json(&path, &json!({"id":id})) {
+                errors.push(format!("{}: {error:#}", path.display()));
+            }
+        };
         for i in 0..a(&r["turns"]).len() {
-            let turn = r["turns"][i].clone();
-            let turn_id = s(&turn, "id");
+            let turn = &r["turns"][i];
             if turn["state"] != "running"
-                || s(&turn, "mail_token").is_empty()
+                || s(turn, "mail_token").is_empty()
                 || turn["round"] != r["round"]
                 || (turn["role"] != "worker" && turn["generation"] != r["generation"])
             {
                 continue;
             }
+            let turn = turn.clone();
             let Some(who) = address(s(&turn, "role"), s(&turn, "task")) else {
                 continue;
             };
-            let dir = self.jobdir(r, turn_id);
+            let dir = self.jobdir(r, s(&turn, "id"));
             if dir.join("result.json").exists() {
                 continue;
             }
@@ -552,29 +608,28 @@ impl Engine {
                     _ => {
                         let wake = dir.join("mailbox-wake.json");
                         if !read(&wake).is_ok_and(|old| old["id"] == attempt["id"]) {
-                            supervisor::write_json(&wake, &json!({"id":attempt["id"]}))?;
+                            write_hint(&dir, &attempt["id"]);
                         }
                         continue;
                     }
                 }
             }
-            let messages = self
-                .store
-                .mail_pending(s(r, "id"), &who, num(&r["round"]), PAGE)?;
-            let notified = a(&r["turns"][i]["mail_notified"]);
-            let included = a(&turn["mail_included"]);
-            let ids = messages
+            let known = a(&r["turns"][i]["mail_notified"])
                 .iter()
-                .filter(|m| !notified.iter().chain(included).any(|known| known == &m.id))
-                .map(|m| &m.id)
+                .chain(a(&turn["mail_included"]))
+                .filter_map(Value::as_str)
                 .collect::<Vec<_>>();
+            let ids = self
+                .store
+                .mail_wake_ids(s(r, "id"), &who, num(&r["round"]), &known, PAGE)?;
             if !ids.is_empty() {
                 let id = uid();
                 r["turns"][i]["mail_wake"] = json!({"id":id,"messages":ids});
                 self.save(r, "mail-wake-queued")?;
-                supervisor::write_json(&dir.join("mailbox-wake.json"), &json!({"id":id}))?;
+                write_hint(&dir, &r["turns"][i]["mail_wake"]["id"]);
             }
         }
+        ensure!(errors.is_empty(), "{}", errors.join(", "));
         Ok(())
     }
 
@@ -583,32 +638,35 @@ impl Engine {
             .strip_prefix("subagent:")
             .and_then(|value| value.split_once(':'))
             .context("unknown mailbox")?;
-        let parent = &r["turns"][index(&r["turns"], turn)?];
-        ensure!(
-            parent["state"] == "running" && parent["round"] == r["round"],
-            "child session is closed"
-        );
-        crate::agent_log::child_dir(&self.jobdir(r, turn), child)?;
-        let parent = identity(
-            r,
-            &self::address(s(parent, "role"), s(parent, "task"))
-                .context("child has no mailbox parent")?,
-        )?;
-        let children = crate::agent_log::roster(r, &self.root(r))?;
-        let child = a(&children)
-            .iter()
-            .find(|entry| entry["turn"] == turn && entry["id"] == child)
-            .context("child identity is unavailable")?;
-        ensure!(child["state"] == "running", "child session is closed");
-        Ok(Recipient {
-            identity: Identity {
-                id: address.into(),
-                name: s(child, "title").into(),
-                milestone: parent.milestone.clone(),
-                parent: Some(parent.id.clone()),
-            },
-            relay: Some(parent),
-        })
+        let binding = &r["turns"][index(&r["turns"], turn)?];
+        let parent = relay_parent(r, binding).context("child session is closed")?;
+        let (_, title) = crate::agent_log::running_children(&self.jobdir(r, turn))?
+            .find(|(id, _)| id == child)
+            .context("child session is closed")?;
+        Ok(child_recipient(address.to_owned(), title, parent))
+    }
+}
+
+fn relay_parent(r: &Value, turn: &Value) -> Option<Identity> {
+    if turn["state"] != "running"
+        || turn["round"] != r["round"]
+        || (turn["role"] != "worker" && turn["generation"] != r["generation"])
+    {
+        return None;
+    }
+    let who = address(s(turn, "role"), s(turn, "task"))?;
+    identity(r, &who).ok()
+}
+
+fn child_recipient(id: String, name: String, parent: Identity) -> Recipient {
+    Recipient {
+        identity: Identity {
+            id,
+            name,
+            milestone: parent.milestone.clone(),
+            parent: Some(parent.id.clone()),
+        },
+        relay: Some(parent),
     }
 }
 
@@ -701,6 +759,115 @@ mod tests {
         );
         engine.check_mailboxes()?;
         assert_eq!(read(&wake)?, attempt);
+        Ok(())
+    }
+
+    #[test]
+    fn scan_continues_after_a_missing_turn_directory() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let engine = Engine {
+            store: Store::open(tmp.path())?,
+            dir: tmp.path().into(),
+        };
+        for id in ["a", "b"] {
+            let mut run = json!({"id":id,"round":1,"state":"working","tasks":[],"turns":[]});
+            for task in ["first", "second"] {
+                push(&mut run["tasks"], json!({"id":task,"state":"running"}));
+                push(
+                    &mut run["turns"],
+                    json!({"id":task,"role":"worker","task":task,"round":1,"state":"running","mail_token":"registered"}),
+                );
+                if id != "a" || task != "first" {
+                    fs::create_dir_all(engine.jobdir(&run, task))?;
+                }
+            }
+            coordinator_message(
+                &mut run,
+                &json!({"id":"planner"}),
+                &json!({"id":"note","to":["first","second"],"text":"Update"}),
+            )?;
+            let mail = changes(&run)?;
+            engine
+                .store
+                .save_with_mail(&mut run, "fixture", &[], &mail)?;
+        }
+        assert!(engine.check_mailboxes().is_err());
+        for (run, task) in [("a", "second"), ("b", "first"), ("b", "second")] {
+            let wake = engine
+                .jobdir(&engine.store.get(run)?, task)
+                .join("mailbox-wake.json");
+            assert!(read(wake)?["id"].is_string());
+        }
+        let first = engine.store.get("a")?;
+        fs::create_dir_all(engine.jobdir(&first, "first"))?;
+        engine.check_mailboxes()?;
+        assert_eq!(
+            read(engine.jobdir(&first, "first").join("mailbox-wake.json"))?["id"],
+            first["turns"][0]["mail_wake"]["id"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn members_and_waits_follow_active_assignments_and_dependencies() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let engine = Engine {
+            store: Store::open(tmp.path())?,
+            dir: tmp.path().into(),
+        };
+        let mut run = json!({"id":"team","round":1,"generation":2,"state":"working",
+            "tasks":[{"id":"api","state":"running"},{"id":"ui","state":"pending","depends":["api"]},
+                {"id":"test","state":"pending","depends":["ui"]}],
+            "turns":[{"id":"old","state":"received"},
+                {"id":"stale","role":"observe","round":1,"generation":1,"state":"running"},
+                {"id":"writer","role":"worker","round":1,"task":"api","state":"running","mail_token":token_hash("token")}]});
+        for id in ["old", "stale", "writer"] {
+            let dir = engine.jobdir(&run, id);
+            fs::create_dir_all(&dir)?;
+            if id == "old" {
+                fs::write(dir.join("agents.json"), b"invalid archived metadata")?;
+            } else {
+                supervisor::write_json(
+                    &dir.join("agents.json"),
+                    &json!({"child":{"title":"Reviewer","detail":"","transcript":false,"state":"running"}}),
+                )?;
+            }
+        }
+        engine.save(&mut run, "seed")?;
+        let call = |op: &str, args: Value| {
+            engine.agent_mail(
+                "team",
+                "writer",
+                "token",
+                &serde_json::to_vec(&json!({"op":op,"args":args,"request_id":op}))?,
+            )
+        };
+        let members = call("members", json!({}))?;
+        let children = a(&members["members"])
+            .iter()
+            .filter(|m| m["delivery"] == "via_parent")
+            .collect::<Vec<_>>();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0]["identity"]["id"], "subagent:writer:child");
+        assert!(
+            call(
+                "send",
+                json!({"to":["subagent:stale:child"],"text":"Status?"})
+            )
+            .is_err()
+        );
+        let sent = call(
+            "send",
+            json!({"to":["milestone:test"],"text":"Which tests?","kind":"question"}),
+        )?;
+        assert!(
+            call(
+                "wait_reply",
+                json!({"message":sent["id"],"from":"milestone:test"})
+            )
+            .is_err()
+        );
+        assert!(engine.store.get("team")?["tasks"][0]["mail_wait"].is_null());
         Ok(())
     }
 
@@ -854,13 +1021,121 @@ fn record_agent_mail(r: &mut Value, turn: &Value, id: &str, text: &str) {
     }
 }
 
-fn apply_reply(task: &mut Value, original: &str, from: &str, text: &str) {
-    if wait_matches(&task["mail_wait"], original, from) {
-        task["mail_wait"] = Value::Null;
-        if task["state"] == "question" {
-            task["state"] = json!("pending");
-            task["question"] = json!("");
-            task["reply"] = json!(text);
+// Older daemons could persist an answer while leaving its milestone ineligible.
+pub(crate) fn recover_answers(
+    r: &mut Value,
+    mut lookup: impl FnMut(&str, &str, &str) -> Result<Option<String>>,
+) -> Result<bool> {
+    if r["state"] == "landed" {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for i in num(&r["task_start"]) as usize..a(&r["tasks"]).len() {
+        let task = &mut r["tasks"][i];
+        if task["state"] == "pending"
+            && task["mail_wait"].is_object()
+            && s(task, "question").is_empty()
+            && !s(task, "reply").is_empty()
+        {
+            task["mail_wait"] = Value::Null;
+            changed = true;
+        } else if task["state"] == "question"
+            && let Some(original) = task["mail_question"].as_str()
+        {
+            let original = original.to_owned();
+            let from = task["mail_wait"]["from"]
+                .as_str()
+                .unwrap_or(COORDINATOR)
+                .to_owned();
+            if let Some(text) = lookup(s(r, "id"), &original, &from)? {
+                changed |= apply_reply(r, i, &original, &from, &text);
+            }
+        }
+    }
+    Ok(changed)
+}
+
+fn validate_wait(r: &Value, waiter: &str, from: &str) -> Result<()> {
+    let Some(first) = from.strip_prefix("milestone:") else {
+        return Ok(());
+    };
+    let tasks = active(r);
+    let target = tasks
+        .iter()
+        .find(|task| task["id"] == first)
+        .context("responder outside the active assignments")?;
+    ensure!(!terminal(target), "the responder's assignment is closed");
+    let mut pending = vec![s(target, "id")];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        ensure!(id != waiter, "blocking mailbox wait would form a cycle");
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(task) = tasks.iter().find(|t| t["id"] == id) else {
+            continue;
+        };
+        if terminal(task) {
+            continue;
+        }
+        if let Some(next) = s(&task["mail_wait"], "from").strip_prefix("milestone:") {
+            pending.push(next);
+        }
+        // Running workers can reply now. A queued worker first needs its prerequisites
+        // and any unfinished children to release it to the scheduler.
+        if task["state"] != "running" {
+            pending.extend(a(&task["depends"]).iter().filter_map(Value::as_str));
+            pending.extend(
+                tasks
+                    .iter()
+                    .filter(|t| t["parent"] == id && !terminal(t))
+                    .map(|t| s(t, "id")),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn apply_reply(r: &mut Value, i: usize, original: &str, from: &str, text: &str) -> bool {
+    let task = &mut r["tasks"][i];
+    let legacy_question = task["state"] == "question"
+        && task["mail_wait"].is_null()
+        && task["mail_question"] == original
+        && from == COORDINATOR;
+    if !legacy_question && !wait_matches(&task["mail_wait"], original, from) {
+        return false;
+    }
+    resolve_question(r, i, Some(original), text);
+    true
+}
+
+pub(super) fn resolve_question(r: &mut Value, i: usize, original: Option<&str>, text: &str) {
+    let task = &mut r["tasks"][i];
+    let question = std::mem::replace(&mut task["question"], json!(""));
+    let id = task["id"].clone();
+    task["mail_wait"] = Value::Null;
+    task["reply"] = json!(text);
+    if task["state"] == "question" {
+        task["state"] = json!("pending");
+    }
+    for entry in r["inbox"].as_array_mut().into_iter().flatten() {
+        // Before agent mail, inbox questions were linked only by milestone.
+        let related = entry["mail_question"].as_str() == original
+            || (entry["mail_question"].is_null()
+                && entry["source"] == "worker"
+                && entry["text"] == question);
+        if entry["state"] != "open" || !related {
+            continue;
+        }
+        if let Some(tasks) = entry["tasks"].as_array_mut()
+            && let Some(pos) = tasks.iter().position(|task| task == &id)
+        {
+            if tasks.len() == 1 {
+                entry["state"] = json!("closed");
+                entry["answer"] = json!(text);
+            } else {
+                tasks.remove(pos);
+            }
         }
     }
 }
@@ -911,13 +1186,25 @@ impl Engine {
                         );
                     }
                 }
-                for child in a(&crate::agent_log::roster(&r, &self.root(&r))?) {
-                    let child_id = format!("subagent:{}:{}", s(child, "turn"), s(child, "id"));
-                    if let Ok(route) = self.relay_recipient(&r, &child_id)
-                        && (&who == route.relay.as_ref().map(|r| &r.id).unwrap_or(&who)
-                            || may_address(&r, &sender, &route.identity))
+                for binding in a(&r["turns"]) {
+                    let Some(parent) = relay_parent(&r, binding) else {
+                        continue;
+                    };
+                    if parent.id != who && !may_address(&r, &sender, &parent) {
+                        continue;
+                    }
+                    let turn_id = s(binding, "id");
+                    for (id, title) in
+                        crate::agent_log::running_children(&self.jobdir(&r, turn_id))?
                     {
-                        results.push(json!({"identity":route.identity,"delivery":"via_parent","via":route.relay}));
+                        let route = child_recipient(
+                            format!("subagent:{turn_id}:{id}"),
+                            title,
+                            parent.clone(),
+                        );
+                        results.push(
+                            json!({"identity":route.identity,"delivery":"via_parent","via":parent}),
+                        );
                     }
                 }
                 Ok(json!({"self":sender,"members":results}))
@@ -985,8 +1272,11 @@ impl Engine {
                         direct(identity(&r, target)?)
                     };
                     ensure!(
-                        may_address(&r, &draft.sender, &recipient.identity)
-                            || recipient.relay.as_ref().is_some_and(|p| p.id == who),
+                        may_address(
+                            &r,
+                            &draft.sender,
+                            recipient.relay.as_ref().unwrap_or(&recipient.identity)
+                        ) || recipient.relay.as_ref().is_some_and(|p| p.id == who),
                         "recipient is outside this assignment's audience"
                     );
                     ensure!(
@@ -1014,7 +1304,7 @@ impl Engine {
                         require(task, &id);
                     }
                     if let Some(parent) = &parent {
-                        apply_reply(task, parent, &who, text);
+                        apply_reply(&mut r, i, parent, &who, text);
                     }
                 }
                 if s(&turn, "role") == "worker"
@@ -1103,20 +1393,7 @@ impl Engine {
                 if let Some(reply) = self.store.mail_reply(run_id, &original.id, from)? {
                     return Ok(json!({"state":"answered","id":reply}));
                 }
-                let mut cursor = from;
-                let mut visited = std::collections::HashSet::new();
-                while let Some(id) = cursor.strip_prefix("milestone:") {
-                    ensure!(
-                        id != task_id && visited.insert(id),
-                        "blocking mailbox wait would form a cycle"
-                    );
-                    let target = &r["tasks"][index(&r["tasks"], id)?];
-                    ensure!(
-                        s(target, "parent") != task_id || !held(&r, id),
-                        "blocking mailbox wait would form a cycle"
-                    );
-                    cursor = s(&target["mail_wait"], "from");
-                }
+                validate_wait(&r, task_id, from)?;
                 let i = index(&r["tasks"], task_id)?;
                 let wait = &r["tasks"][i]["mail_wait"];
                 ensure!(

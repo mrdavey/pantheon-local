@@ -704,6 +704,7 @@ impl Engine {
                         }
                         r["tasks"][j]["state"] = json!("pending");
                         r["tasks"][j]["question"] = json!("");
+                        r["tasks"][j]["mail_wait"] = Value::Null;
                         r["tasks"][j]["reply"] = json!(text);
                     }
                 }

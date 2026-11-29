@@ -835,7 +835,15 @@ fn agent_messages(h: &Harness) -> Result<()> {
     let goal = "Inspect the assignment map";
     let run = h.svc.post("/runs", &json!({"path":h.repo("mail-view")?,"prompt":goal,"coordinator":"first","workers":["writer","writer-two"],"delivery":"review"}))?;
     let path = common::run_path(&run)?;
-    h.svc.wait_state(&path, "review")?;
+    let reviewed = h.svc.wait_state(&path, "review")?;
+    let receiving_turn = reviewed["turns"]
+        .as_array()
+        .context("run turns")?
+        .iter()
+        .find(|t| t["task"] == "api" && t["role"] == "worker")
+        .context("API worker turn")?["id"]
+        .as_str()
+        .context("worker turn ID")?;
     let worker = json!({"id":"milestone:api","name":"API worker","milestone":"api"});
     let coordinator = json!({"id":"coordinator","name":"Coordinator"});
     let ui = json!({"id":"milestone:ui","name":"UI worker","milestone":"ui"});
@@ -849,7 +857,7 @@ fn agent_messages(h: &Harness) -> Result<()> {
         "recipients":[{"identity":coordinator,"state":"included","at":at}]});
     let answer = json!({"id":second,"sequence":2,"round":1,"kind":"reply","at":at+45_000,"sender":coordinator,
         "text":"Omit `next_cursor` on the final page.","reply_to":first,"reply_author":worker,
-        "recipients":[{"identity":worker,"state":"acknowledged","at":at},
+        "recipients":[{"identity":worker,"state":"acknowledged","at":at,"turn":receiving_turn},
             {"identity":child,"state":"presented","relay":ui,"at":at+54_000},
             {"identity":test,"state":"queued"}]});
     h.proxy.mail(&path, question.clone(), answer.clone());
@@ -876,6 +884,10 @@ fn agent_messages(h: &Harness) -> Result<()> {
     reply.contains("Via UI worker")?;
     reply.contains("Test worker")?;
     reply.contains("Queued for next turn")?;
+    h.b.role("link", "View turn for API worker").click()?;
+    h.b.label("Turn log").visible()?;
+    ensure!(h.b.url()?.contains(&format!("turn={receiving_turn}")));
+    h.b.eval("history.back()", vec![])?;
     h.click("Earlier messages")?;
     let root = timeline.xpath(&format!(".//article[@data-message='{first}']"));
     root.contains("Included in prompt")?;

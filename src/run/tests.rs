@@ -698,6 +698,163 @@ fn late_decision_precedes_handoff_without_discarding_the_worker_checkout() -> Re
 }
 
 #[test]
+fn mailbox_required_decisions_are_reviewed_in_order_across_restart() -> Result<()> {
+    let (dir, mut engine) = fixture()?;
+    let mut run = json!({"id":"many-decisions","round":1,"state":"working",
+        "input":{"coordinator":"planner"}, "tasks":[{"id":"api","state":"running"}]});
+    let workspace = tempfile::tempdir()?;
+    let root = committed_project(workspace.path())?;
+    let base = project::head(root)?;
+    project::clone_repo(root, &engine.integration(&run), &base, "integration")?;
+    fs::write(workspace.path().join("result.txt"), "reviewed")?;
+    project::git(root, &["add", "result.txt"])?;
+    project::git(root, &["commit", "-m", "Implement milestone"])?;
+    let commit = project::head(root)?;
+    run["tasks"][0]["workspace"] = json!(root);
+    run["tasks"][0]["base"] = json!(base);
+    for n in 1..=29 {
+        mailbox::coordinator_message(
+            &mut run,
+            &json!({"id":"planner"}),
+            &json!({"id":format!("decision-{n}"),"to":["api"],"text":format!("Decision {n}."),"required":true}),
+        )?;
+    }
+    engine.save(&mut run, "decisions")?;
+    let decisions = strings(&run["tasks"][0]["mail_decisions"]);
+    // A turn launched by v0.28.1 could request revision 29 after omitting the middle five decisions.
+    let mut old = run.clone();
+    let old_page = [&decisions[..12], &decisions[17..]].concat();
+    let old_turn =
+        json!({"role":"worker","task":"api","mail_required":29,"mail_included":old_page});
+    engine.accept_worker(&mut old, &old_turn,
+        &json!({"text":json!({"status":"committed","commit":commit,"reviewed_decisions":29}).to_string()}))?;
+    assert_eq!(old["tasks"][0]["state"], "pending");
+    assert_eq!(old["tasks"][0]["mail_reviewed"], 12);
+    for (start, end) in [(0, 12), (12, 24), (24, 29)] {
+        let mut turn = json!({"id":format!("turn-{end}"),"role":"worker","task":"api"});
+        let mut request = json!({"prompt":"Review the checkout"});
+        engine.mail_prepare(&run, &mut turn, &mut request, false)?;
+        assert_eq!(turn["mail_required"], end);
+        assert_eq!(strings(&turn["mail_included"]), decisions[start..end]);
+        let result = json!({"text":json!({"status":"committed","commit":commit,"reviewed_decisions":end}).to_string()});
+        engine.mail_finish(&mut run, &turn, &result);
+        engine.accept_worker(&mut run, &turn, &result)?;
+        if end == 29 {
+            assert_eq!(
+                run["tasks"][0]["state"], "committed",
+                "{}",
+                run["tasks"][0]["finding"]
+            );
+            assert_eq!(run["tasks"][0]["commit"], commit);
+        } else {
+            assert_eq!(run["tasks"][0]["state"], "pending");
+        }
+        engine.save(&mut run, "reviewed-page")?;
+        drop(engine);
+        engine = Engine {
+            dir: dir.path().into(),
+            store: Store::open(dir.path())?,
+        };
+        run = engine.store.get("many-decisions")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn mailbox_wakes_new_messages_past_a_full_prompt_page() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = json!({"id":"busy-inbox","round":1,"state":"working","tasks":[{"id":"api","state":"running"}]});
+    for n in 0..12 {
+        mailbox::coordinator_message(
+            &mut run,
+            &json!({"id":"planner"}),
+            &json!({"id":format!("note-{n}"),"to":["api"],"text":"Existing message"}),
+        )?;
+    }
+    engine.save(&mut run, "seed")?;
+    let mut turn = json!({"id":"busy","role":"worker","task":"api","round":1,"state":"running","mail_token":"binding"});
+    fs::create_dir_all(engine.jobdir(&run, "busy"))?;
+    engine.mail_prepare(&run, &mut turn, &mut json!({}), false)?;
+    push(&mut run["turns"], turn);
+    mailbox::coordinator_message(
+        &mut run,
+        &json!({"id":"planner"}),
+        &json!({"id":"late","to":["api"],"text":"New decision","required":true}),
+    )?;
+    engine.save(&mut run, "new-decision")?;
+    assert_eq!(
+        run["turns"][0]["mail_wake"]["messages"],
+        run["tasks"][0]["mail_decisions"]
+    );
+    Ok(())
+}
+
+#[test]
+fn mailbox_operator_answer_releases_wait_before_inbox_promotion() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = json!({"id":"waiting","state":"working","tasks":[{"id":"api","state":"question",
+        "mail_wait":{"from":"milestone:ui","message":"question"},"question":"Which type?"}]});
+    engine.save(&mut run, "seed")?;
+    let answered = engine.command(
+        "waiting",
+        json!({"kind":"answer","task":"api","text":"Use integer."}),
+    )?;
+    assert_eq!(scheduler::ready_workers(&answered), [0]);
+    Ok(())
+}
+
+#[test]
+fn mailbox_live_reply_resumes_a_turn_based_worker() -> Result<()> {
+    let (dir, engine) = fixture()?;
+    let mut run = json!({"id":"mixed","state":"working","round":1,"generation":1,"tasks":[{"id":"api","state":"running"}],
+        "turns":[{"id":"planner","role":"observe","state":"running","generation":1,"round":1,
+            "mail_token":hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"test"))}]});
+    fs::create_dir_all(engine.jobdir(&run, "planner"))?;
+    engine.accept_worker(
+        &mut run,
+        &json!({"id":"worker","task":"api","role":"worker"}),
+        &json!({"text":r#"{"status":"question","message":"Which type?"}"#}),
+    )?;
+    run["inbox"] = json!([{"id":"q","source":"worker","state":"open","blocking":true,"tasks":["api"],"text":"Which type?"}]);
+    engine.save(&mut run, "question")?;
+    let mut observer = run.clone();
+    push(
+        &mut observer["inbox"],
+        json!({"id":"other","state":"open","blocking":true,"tasks":["api"],"text":"Approve release?"}),
+    );
+    observer["observations"] = json!([{"id":"obs","kind":"worker-question","ref":"api"}]);
+    experiment::finish_observation(
+        &mut observer,
+        &json!({"id":"planner","task":"obs","round":1,"generation":1}),
+        &json!({"text":r#"{"actions":[{"id":"answer","kind":"reply_to_worker","ref":"api","text":"Use integer."}]}"#}),
+    )?;
+    assert_eq!(observer["inbox"][0]["state"], "closed");
+    assert_eq!(observer["inbox"][1]["state"], "open");
+    let question = &run["tasks"][0]["mail_question"];
+    engine.agent_mail(
+        "mixed",
+        "planner",
+        "test",
+        &serde_json::to_vec(&json!({"op":"reply","request_id":"answer",
+        "args":{"message":question,"text":"Use integer."}}))?,
+    )?;
+    let answered = engine.store.get("mixed")?;
+    assert_eq!(answered["tasks"][0]["reply"], "Use integer.");
+    assert_eq!(scheduler::ready_workers(&answered), [0]);
+    // A previous daemon could have saved the reply without releasing either hold.
+    run["revision"] = answered["revision"].clone();
+    run["mail_revision"] = answered["mail_revision"].clone();
+    engine.save(&mut run, "legacy-question-state")?;
+    let stored = Store::open(dir.path())?;
+    let recovered = stored.get("mixed")?;
+    assert_eq!(scheduler::ready_workers(&recovered), [0]);
+    assert_eq!(recovered["tasks"][0]["reply"], "Use integer.");
+    drop(stored);
+    assert_eq!(Store::open(dir.path())?.get("mixed")?, recovered);
+    Ok(())
+}
+
+#[test]
 fn turn_only_workers_can_address_peers_and_reply_in_the_same_receipt() -> Result<()> {
     let (_dir, engine) = fixture()?;
     let mut run = json!({"id":"peer-mail","round":1,"state":"working",

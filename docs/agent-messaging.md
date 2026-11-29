@@ -1,6 +1,8 @@
 # Proposal for direct agent messaging
 
-**Draft for review.** Give the coordinator, each milestone worker, and each scheduler-managed subagent a mailbox for the lifetime of its assignment. Agents can address each other directly. The local daemon stores the exchange, the supervisor delivers it to the owning turn, and the scheduler decides when another turn may run. Offer live delivery on adapters that can prove which session received the input. Every adapter should have a turn-boundary path.
+This is the original design proposal. For current delivery behavior, supported adapters and the live Codex default, see the [architecture](architecture.md#agent-messages) and [adapter guide](agent-adapters.md#agent-mail).
+
+Give the coordinator, each milestone worker, and each scheduler-managed subagent a mailbox for the lifetime of its assignment. Agents can address each other directly. The local daemon stores the exchange, the supervisor delivers it to the owning turn, and the scheduler decides when another turn may run. Offer live delivery on adapters that can prove which session received the input. Every adapter should have a turn-boundary path.
 
 ## What this would let a team do
 
@@ -8,7 +10,7 @@ Suppose the API and UI workers are building cursor pagination in parallel. While
 
 If the UI worker delegated rendering to a native child, the coordinator can see whether that child accepts messages. Where the harness only exposes child output, the coordinator can ask the UI worker to relay the decision. The workbench shows who actually acknowledged it. At review, the coordinator can follow the decision to the implementation and test evidence.
 
-## Where Local stands today
+## Starting point before agent mail
 
 | Existing mechanism | Limitation for this use case |
 | --- | --- |

@@ -78,7 +78,7 @@ impl Store {
         PRAGMA user_version=3;")?;
         mail::create_tables(&tx)?;
         let mut ids = HashSet::new();
-        let mut history = Vec::new();
+        let mut recovered = Vec::new();
         for mut r in read_values(&tx, "SELECT body FROM runs", [])? {
             if version == 1 {
                 let mut inbox = r["inbox"].as_array().cloned().unwrap_or_default();
@@ -104,8 +104,19 @@ impl Store {
             if scheduled(&r) {
                 ids.insert(r["id"].as_str().context("missing run ID")?.to_owned());
             }
-            if crate::run::failure_log::index_completed(&mut r) {
-                history.push(r);
+            let indexed = crate::run::failure_log::index_completed(&mut r);
+            let answers = crate::run::mailbox::recover_answers(&mut r, |run, message, from| {
+                Ok(mail::linked_reply(&tx, run, message, from)?.map(|(_, text)| text))
+            })?;
+            if indexed || answers {
+                recovered.push((
+                    r,
+                    if answers {
+                        "mail-answers-recovered"
+                    } else {
+                        "indexed-recovery-history"
+                    },
+                ));
             }
         }
         tx.commit()?;
@@ -113,8 +124,8 @@ impl Store {
             conn,
             scheduled: ids,
         }));
-        for mut run in history {
-            store.save(&mut run, "indexed-recovery-history", &[])?;
+        for (mut run, kind) in recovered {
+            store.save(&mut run, kind, &[])?;
         }
         Ok(store)
     }

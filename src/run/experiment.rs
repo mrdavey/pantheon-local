@@ -382,10 +382,12 @@ fn inbox(r: &mut Value, act: &Value, batch: &[Value]) -> Result<()> {
             .context("question needs a current observation")?;
         if ob["kind"] == "worker-question" {
             let worker_id = s(ob, "ref");
-            if let Some(ti) = find(&r["tasks"], worker_id)
-                && r["tasks"][ti]["state"] != "question"
-            {
-                return Ok(());
+            if let Some(ti) = find(&r["tasks"], worker_id) {
+                let task = &r["tasks"][ti];
+                if task["state"] != "question" {
+                    return Ok(());
+                }
+                q["mail_question"] = task["mail_question"].clone();
             }
             if !a(&q["tasks"]).contains(&ob["ref"]) {
                 push(&mut q["tasks"], ob["ref"].clone());
@@ -423,6 +425,7 @@ fn inbox(r: &mut Value, act: &Value, batch: &[Value]) -> Result<()> {
             q["tasks"] = old["tasks"].clone();
         }
         q["source"] = old["source"].clone();
+        q["mail_question"] = old["mail_question"].clone();
         q["revision"] = json!(num(&old["revision"]) + 1);
     }
     q["state"] = json!("open");
@@ -554,7 +557,12 @@ pub fn finish_observation(run: &mut Value, turn: &Value, result: &Value) -> Resu
                     turn,
                     "coordinator",
                     &format!("milestone:{target}"),
-                    (crate::store::mail::Kind::Reply, answer, original, id),
+                    (
+                        crate::store::mail::Kind::Reply,
+                        answer,
+                        original.clone(),
+                        id,
+                    ),
                 )?;
                 let t = &mut r["tasks"][i];
                 ensure!(t["state"] == "question", "worker question already resolved");
@@ -563,24 +571,7 @@ pub fn finish_observation(run: &mut Value, turn: &Value, result: &Value) -> Resu
                     s(t, "question")
                 );
                 push(&mut t["notes"], json!(note));
-                t["reply"] = json!(answer);
-                t["state"] = json!("pending");
-                t["question"] = json!("");
-                t["mail_wait"] = Value::Null;
-                if let Some(items) = r["inbox"].as_array_mut() {
-                    for q in items.iter_mut().filter(|q| q["state"] == "open") {
-                        if let Some(tasks) = q["tasks"].as_array_mut()
-                            && let Some(pos) = tasks.iter().position(|x| x == target)
-                        {
-                            if tasks.len() == 1 {
-                                q["state"] = json!("closed");
-                                q["answer"] = json!(answer);
-                            } else {
-                                tasks.remove(pos);
-                            }
-                        }
-                    }
-                }
+                super::mailbox::resolve_question(&mut r, i, original.as_deref(), answer);
             }
             "message_worker" => {
                 let i = item(&r["tasks"], target)?;

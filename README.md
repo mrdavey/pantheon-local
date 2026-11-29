@@ -54,6 +54,8 @@ Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’
 
 Open **Coordinator chat** and type a question or request. Here, asking “Add a timing milestone” produces a proposal to measure the export after it’s ready. Review the milestone, then select **Add to run** to accept it and add its check to the suite.
 
+Open **Agent messages** to follow the team’s exchanges and see who received each message. [Agent messaging guide](docs/architecture.md#agent-messages)
+
 ![Coordinator chat showing the timing request, the proposed milestone assigned to the writer, its dependency on the quote export, and the Add to run button](docs/screenshots/coordinator-chat.png)
 
 ### 4. Follow the work in Milestones → Map

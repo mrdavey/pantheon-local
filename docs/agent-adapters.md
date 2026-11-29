@@ -25,7 +25,7 @@ Use `reasoning_tokens` only when the harness reports a cumulative count for the 
 
 ## Agent mail
 
-Worker questions, findings and coordinator replies are recorded with sender and recipient. Pantheon includes queued mail in an eligible turn's prompt. The result can include `read_ids` for messages explicitly read and `messages` for addressed exchanges at handoff. A message entry has an `id`, `text` and either `to` with recipient addresses or `reply_to` with the original message ID. A worker reporting completion after a required decision also returns the specified `reviewed_decisions` revision.
+Worker questions, findings and coordinator replies are recorded with sender and recipient. Pantheon includes queued mail in an eligible turn's prompt. Any mail-enabled role can include `read_ids` for messages it explicitly read. A worker can also include `messages` for addressed exchanges at handoff. A message entry has an `id`, `text` and either `to` with recipient addresses or `reply_to` with the original message ID. A worker reporting completion after a required decision also returns the `reviewed_decisions` revision from its prompt. If more decisions are pending, Pantheon resumes the same checkout with the next batch.
 
 Live messaging is enabled by default for Codex CLI 0.172.0 and later stable versions. A fresh Codex thread registers mailbox tools through App Server. A resumed thread uses live tools when a previous supervised turn registered them. Older threads receive messages at turn boundaries. Set `SWARM_CODEX_LIVE_MAIL=0` when starting the daemon to use turn-boundary delivery. An explicit `SWARM_CODEX_LIVE_MAIL=1` enables live messaging for testing a CLI outside the default version range.
 

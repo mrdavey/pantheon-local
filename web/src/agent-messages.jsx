@@ -56,13 +56,15 @@ function RouteLink({ values, reset = false, replace = false, onNavigate, childre
   }}>{children}</a>;
 }
 
-function RecipientDetails({ id, recipients, open, onOpenChange }) {
+function RecipientDetails({ id, recipients, run, open, onOpenChange }) {
   return <Disclosure title="Delivery details" className="mail-delivery" id={id} open={open} onOpenChange={onOpenChange}>
     <ul>
-      {recipients.map(({ identity, relay, state, at, reason }) => (
+      {recipients.map(({ identity, relay, state, at, turn, reason }) => (
         <li key={identity.id}>
           <span><strong>{identityName(identity)}</strong>
             {relay && <small>Via {identityName(relay)}</small>}
+            {turn && <small><RouteLink values={{...destination(run.id), tab:"activity", turn}} reset
+              aria-label={`View turn for ${identityName(relay || identity)}`}>View turn</RouteLink></small>}
           </span>
           <span className="mail-receipt" data-state={state}>{receiptLabels[state] || "Delivery unavailable"}{at != null && <> <Time at={at} /></>}</span>
           {reason && <small className="mail-delivery-reason">{reason}</small>}
@@ -118,7 +120,7 @@ function Message({ item, run, focused, inThread = false, replaceThread = false, 
       {source && <RouteLink className="mail-source" values={{...destination(run.id), tab:"activity", turn:source.id}} reset>Source turn</RouteLink>}
       {status && <span className="mail-receipt" data-state={recipients[0].state}>{status}</span>}
     </div>
-    {recipients.length > 0 && <RecipientDetails id={deliveryId} {...{recipients}} open={showRecipients} onOpenChange={setShowRecipients} />}
+    {recipients.length > 0 && <RecipientDetails id={deliveryId} {...{recipients, run}} open={showRecipients} onOpenChange={setShowRecipients} />}
   </article>;
 }
 

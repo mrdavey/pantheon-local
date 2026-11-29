@@ -565,7 +565,7 @@ impl Engine {
                     .iter()
                     .any(|q| q["state"] == "open" && a(&q["tasks"]).contains(&t["id"]))
             {
-                additions.push(json!({"id":uid(),"text":t["question"],"source":"worker","tasks":[id],"blocking":true,"revision":1,"state":"open"}))
+                additions.push(json!({"id":uid(),"text":t["question"],"source":"worker","mail_question":t["mail_question"],"tasks":[id],"blocking":true,"revision":1,"state":"open"}))
             }
         }
         if !additions.is_empty() {

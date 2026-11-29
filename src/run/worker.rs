@@ -281,6 +281,9 @@ impl Engine {
         let req = json!({"role":"worker","profile":r["profiles"][s(&t,"worker")],"dir":cwd,"prompt":prompt,"session":s(&t,"session")});
         self.agent_turn_with(r, "worker", &id, req, |r| {
             t["state"] = json!("running");
+            if let Some(fields) = t.as_object_mut() {
+                fields.remove("mail_question");
+            }
             r["tasks"][i] = t;
         })
     }
@@ -419,7 +422,7 @@ impl Engine {
                 }
                 if !awaiting_consultation(t)
                     && num(&t["mail_required"]) == 0
-                    && t["mail_wait"].is_null()
+                    && s(t, "reply").is_empty()
                     && !children_pending(r, id)
                     && !held(r, id)
                     && num(&t["delivered"]) as usize == a(&t["notes"]).len()
@@ -460,24 +463,10 @@ impl Engine {
             }
             match s(&outcome, "status") {
                 "committed" | "ready" | "verified" => {
-                    let required = num(&r["tasks"][i]["mail_required"]);
-                    let reviewed = num(&outcome["reviewed_decisions"]);
                     if !r["tasks"][i]["mail_wait"].is_null() {
                         r["tasks"][i]["state"] = json!("question");
-                    } else if required > 0
-                        && (required != num(&turn["mail_required"]) || required != reviewed)
-                    {
-                        let task = &mut r["tasks"][i];
-                        if num(&task["mail_review_requested"]) == required {
-                            bail!(
-                                "Review of required decision revision {required} is missing; the worker checkout is preserved."
-                            );
-                        }
-                        task["mail_review_requested"] = json!(required);
-                        task["state"] = json!("pending");
-                        task["finding"] = json!(format!(
-                            "Review required decision revision {required} before accepting this commit."
-                        ));
+                    } else if !mailbox::review_handoff(&mut r["tasks"][i], turn, &outcome)? {
+                        return Ok(());
                     } else if children_pending(r, id)
                         || held(r, id)
                         || (num(&r["tasks"][i]["delivered"]) as usize)

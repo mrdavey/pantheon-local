@@ -1,5 +1,7 @@
 # Implementation plan for agent messaging
 
+This plan records the design and qualification milestones. The [architecture](architecture.md#agent-messages) describes shipped behavior and the [adapter guide](agent-adapters.md#agent-mail) lists live delivery settings.
+
 Ship a run-level **Agent messages** tab alongside **Coordinator chat**. It gives the operator one chronological view of conversations among the coordinator, workers and subagents, across all milestones. Agents continue to receive only the messages addressed to them. The operator can inspect the feed without joining a conversation, waking an agent or marking its mail as read. Use Coordinator chat when the operator wants to give direction. [Messaging design and delivery guarantees](agent-messaging.md)
 
 ## What the operator sees

@@ -73,7 +73,7 @@ request!(Task{
     state:String,workspace:String,base:String,commit:String,session:String,question:String,reply:String,
     finding:String,repair_base:String,notes:Vec<String>
 });
-request!(Plan{title:String,tasks:Vec<Task>,recipe:Recipe,question:String});
+request!(Plan{title:String,tasks:Vec<Task>,recipe:Recipe,question:String,read_ids:Vec<String>});
 request!(Worker {
     status: String,
     files: Vec<String>,
@@ -87,7 +87,8 @@ request!(Worker {
 request!(WorkerMail{id:String,to:Vec<String>,kind:String,text:String,reply_to:String});
 request!(Repair {
     task: String,
-    instruction: String
+    instruction: String,
+    read_ids: Vec<String>
 });
 request!(Chat{title:String,reply:String,tasks:Vec<Task>,checks:Vec<Vec<String>>,read_ids:Vec<String>,messages:Vec<Action>});
 request!(ObservationCase {
@@ -155,6 +156,13 @@ pub fn validate(value: &Value, schema: &str) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn mailbox_receipts_are_accepted_for_every_mail_enabled_role() -> Result<()> {
+        for role in ["worker", "chat", "plan", "repair", "observer"] {
+            validate_outcome(&json!({"read_ids":["message"]}), role)?;
+        }
+        Ok(())
+    }
     #[test]
     fn rejects_unknown_nested_fields_and_wrong_types() {
         assert!(validate(&json!({"workers":"codex"}), "start").is_err());
