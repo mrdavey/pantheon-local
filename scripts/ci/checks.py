@@ -73,7 +73,7 @@ def plan(base, model):
             print("Comparison unavailable. Selecting full coverage.", file=sys.stderr)
     scope = model.select(paths)
     if release:
-        scope.pop("package", None)  # Release verifies its own archives on all platforms.
+        scope.pop("package", None)  # The release job builds and verifies the archive.
         scope.pop("web", None)
         scope["browser"] = True
     return scope

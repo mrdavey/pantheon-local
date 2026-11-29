@@ -118,7 +118,12 @@ fn selects_changes_against_a_verified_base_including_deletions() -> Result<()> {
     );
     fixture.base = common::git(&fixture.dir.path().join("repo"), &["rev-parse", "HEAD"])?;
     fixture.commit("scripts/package.sh", "package")?;
-    assert_eq!(fixture.plan()?["checks"], r#"["package"]"#);
+    let shared = fixture.plan()?;
+    assert_eq!(shared["checks"], r#"["package"]"#);
+    assert_eq!(shared["platforms"], r#"["ubuntu-24.04", "macos-latest"]"#);
+    fixture.base = common::git(&fixture.dir.path().join("repo"), &["rev-parse", "HEAD"])?;
+    fixture.commit(".github/workflows/release.yml", "release workflow")?;
+    assert_eq!(fixture.plan()?["platforms"], r#"["macos-latest"]"#);
     let release = fixture.run(&["plan", ""], &[("RELEASE_TAG", "true")])?;
     assert_eq!(release["checks"], r#"["browser"]"#);
     fs::write(

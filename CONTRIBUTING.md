@@ -19,7 +19,16 @@ cargo test --locked --test workbench -- --ignored --test-threads=1
 
 For live qualification, set `SWARM_NATIVE_PROFILES` to your profiles file, `SWARM_NATIVE_COORDINATOR` to a profile name and `SWARM_NATIVE_WORKERS` to comma-separated worker names. Run `cargo test --locked --test native native_smoke -- --ignored --nocapture` to use those accounts. Set `SWARM_NATIVE_BROWSER` to the Chrome executable for the quote tracker scenario. [Adapter contract](docs/architecture.md#native-adapters)
 
-Build a local release archive with `scripts/package.sh` (requires jq). In the extracted archive, run `./tests/e2e` and `./tests/experiments` for the same fixture checks. Pushing a `vX.Y.Z` tag matching `Cargo.toml` triggers `.github/workflows/release.yml` to build, verify, and publish the macOS and Linux archives on GitHub Releases.
+## Release archives
+
+Pushing a `vX.Y.Z` tag matching `Cargo.toml` publishes the macOS archive and its SHA-256 checksum to GitHub Releases. To build a release locally on Linux or macOS, check out the desired tag, install jq and the build tools listed in the README, and run these commands from the repository root.
+
+```sh
+./scripts/package.sh
+./scripts/ci/verify-package.sh
+```
+
+The archive and checksum are in `bin/`. Verification extracts the archive and runs its bundled end-to-end and experiment tests.
 
 ## CI selection
 
@@ -36,8 +45,8 @@ CI discovers Cargo tests and examples in both standard layouts (`tests/name.rs` 
 | Standalone Cargo example | Format, lint, build and test the example, plus any suites that use it |
 | Shared test module or executable fixture | Check the targets that compile the module or launch the fixture |
 | Production daemon source | Build and lint the binary and run its unit, integration, and workbench consumers |
-| macOS launcher | Build, extract and verify the macOS archive |
-| Shared packaging or release workflow | Verify archives on Linux and macOS |
+| macOS launcher or release workflow | Build, extract and verify the macOS archive |
+| Shared packaging scripts | Verify archives on Linux and macOS |
 | CI policy, removed Cargo target, or unknown input | Full coverage |
 
 Mixed edits take the union of the affected targets on each platform. Node setup and embedded web assets are selected separately. For example, changes to `tests/service.rs` and `tests/e2e.rs` run those two suites with the fixture agent. The workbench tests also need a built web bundle. Signed-in native qualification stays opt-in.
@@ -46,6 +55,6 @@ To inspect the selection for committed changes without contacting GitHub, run `p
 
 CI reuses a successful command from the last 20 runs when its selected targets, input files, workflow, runner and tool versions match. A later failure or missing evidence runs the command. A fresh runner builds fixtures needed by a pending test even if the earlier build passed. GitHub caches the web bundle separately.
 
-For a release tag, the selector reuses green main CI for the tagged commit or waits up to ten minutes for a known active run. Tags qualify the full daemon-backed browser suite, including changes previously checked by the frontend job alone. An unverified tag also runs the missing Rust checks. Release tags build fresh archives and run the packaged fixture suites on all three release platforms before publication. To exercise the selection rules locally, run `cargo test --locked --test ci` with Python 3 and Node.js available.
+For a release tag, the selector reuses green main CI for the tagged commit or waits up to ten minutes for a known active run. Tags qualify the full daemon-backed browser suite, including changes previously checked by the frontend job alone. An unverified tag also runs the missing Rust checks. The release job then builds and verifies the macOS archive before publication. To exercise the selection rules locally, run `cargo test --locked --test ci` with Python 3 and Node.js available.
 
 To connect another coding harness or contribute a built-in integration, follow the [agent adapter guide](docs/agent-adapters.md).
