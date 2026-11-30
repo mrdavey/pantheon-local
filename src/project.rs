@@ -387,10 +387,15 @@ pub fn status(dir: &str) -> Result<String> {
 pub fn is_ancestor(dir: &str, base: &str, sha: &str) -> bool {
     git(dir, &["merge-base", "--is-ancestor", base, sha]).is_ok()
 }
+pub enum HandoffBase<'a> {
+    Milestone(&'a str),
+    Merge { head: &'a str, source: &'a Path },
+}
+
 /// Record only the worker's explicit handoff, leaving unrelated index entries alone.
 pub fn commit_handoff(
     dir: &str,
-    base: &str,
+    handoff: HandoffBase,
     task: &str,
     turn: &str,
     files: &[String],
@@ -423,6 +428,20 @@ pub fn commit_handoff(
             Err(e) => return Err(e.into()),
         }
     }
+    let (base, merge) = match handoff {
+        HandoffBase::Milestone(base) => (base, None),
+        HandoffBase::Merge { head: base, source } => {
+            let source = path_text(source)?;
+            let incoming = git(source, &["rev-parse", "--verify", "MERGE_HEAD^{commit}"])?;
+            ensure!(head(source)? == base, "the original merge base changed");
+            let conflicts = conflicted_paths(source)?;
+            ensure!(
+                !conflicts.is_empty() && conflicts.iter().all(|path| files.contains(path)),
+                "review and name every conflicted file in the merge handoff"
+            );
+            (base, Some((source, incoming)))
+        }
+    };
     let receipt = format!("Pantheon-Turn: {turn}");
     let current = head(dir)?;
     if current == base {
@@ -434,22 +453,78 @@ pub fn commit_handoff(
                     .args(args),
             )
         };
-        indexed(&["read-tree", base])?;
+        let merge_head = Path::new(dir).join(".git/MERGE_HEAD");
+        if let Some((source, incoming)) = &merge {
+            ensure!(
+                fs::read_to_string(merge_head)?.trim_end() == incoming,
+                "worker merge parents changed before the handoff"
+            );
+            // Start with the coordinator's clean auto-merges and original conflict stages.
+            // Extra staged changes in the worker checkout must stay out of the commit.
+            let entries = scratch.path().join("merge-entries");
+            output(
+                git_command(source)
+                    .args(["ls-files", "--stage", "-z"])
+                    .stdout(fs::File::create(&entries)?),
+            )?;
+            output(
+                git_command(dir)
+                    .env("GIT_INDEX_FILE", scratch.path().join("index"))
+                    .args(["update-index", "-z", "--index-info"])
+                    .stdin(fs::File::open(entries)?),
+            )?;
+        } else {
+            ensure!(
+                !merge_head.try_exists()?,
+                "unexpected merge in an ordinary milestone"
+            );
+            indexed(&["read-tree", base])?;
+        }
         let mut add = vec!["--literal-pathspecs", "add", "--"];
         add.extend(files.iter().map(String::as_str));
         indexed(&add)?;
-        let staged = paths(indexed(&[
-            "diff",
-            "--cached",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            base,
-        ])?);
-        ensure!(
-            !staged.is_empty() && staged.iter().all(|path| files.contains(path)),
-            "handoff must name each changed file"
-        );
+        if let Some((source, _)) = &merge {
+            let entries = ["ls-files", "--stage", "-z"];
+            let unreported = |list: String| {
+                paths(list)
+                    .into_iter()
+                    .filter(|entry| {
+                        !entry
+                            .split_once('\t')
+                            .is_some_and(|(_, path)| files.iter().any(|file| file == path))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            ensure!(
+                unreported(indexed(&entries)?) == unreported(git(source, &entries)?),
+                "merge handoff must name each changed file"
+            );
+            let mut check = vec![
+                "-c",
+                "core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab",
+                "--literal-pathspecs",
+                "diff",
+                "--cached",
+                "--check",
+                base,
+                "--",
+            ];
+            check.extend(files.iter().map(String::as_str));
+            indexed(&check).context("check the reviewed merge resolution")?;
+        } else {
+            let staged = paths(indexed(&[
+                "diff",
+                "--cached",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                base,
+            ])?);
+            ensure!(
+                !staged.is_empty() && staged.iter().all(|path| files.contains(path)),
+                "handoff must name each changed file"
+            );
+        }
         indexed(&[
             "commit",
             "-m",
@@ -462,7 +537,11 @@ pub fn commit_handoff(
     } else {
         // A restart may replay the handoff between committing and recording its receipt.
         ensure!(
-            git(dir, &["show", "-s", "--format=%P", &current])? == base
+            git(dir, &["show", "-s", "--format=%P", &current])?
+                == merge.as_ref().map_or_else(
+                    || base.to_owned(),
+                    |(_, incoming)| format!("{base} {incoming}")
+                )
                 && git(dir, &["show", "-s", "--format=%B", &current])?
                     .trim_end()
                     .ends_with(&receipt),
@@ -887,7 +966,15 @@ mod tests {
         git(dir, &["add", "private"])?;
         let files = vec!["added".into(), "remove".into()];
         let commit = |wanted: &[String], turn: &str| {
-            commit_handoff(dir, &repo.head, "task", turn, wanted, &files, "Checked.")
+            commit_handoff(
+                dir,
+                HandoffBase::Milestone(&repo.head),
+                "task",
+                turn,
+                wanted,
+                &files,
+                "Checked.",
+            )
         };
         assert!(commit(&["private".into()], "first").is_err());
         let sha = commit(&files, "first")?;
@@ -1029,8 +1116,38 @@ mod tests {
         clone_repo(dir, w, &head(dir)?, "repair")?;
         apply_commit_policy(dir, w)?;
         assert!(merge(w, &right).is_err());
+        let left = head(w)?;
+        let commit = |files: &[String], turn: &str| {
+            commit_handoff(
+                w,
+                HandoffBase::Merge {
+                    head: &left,
+                    source: home.path(),
+                },
+                "repair",
+                turn,
+                files,
+                &["overlap".into()],
+                "Reviewed merge resolution",
+            )
+        };
+        let files = ["overlap".into()];
+        assert!(commit(&["clean".into()], "turn").is_err());
+        assert!(commit(&files, "turn").is_err(), "unresolved markers");
+        assert_eq!(head(w)?, left);
+        assert_eq!(conflicted_paths(w)?, ["overlap"]);
         fs::write(repair.join("overlap"), "both")?;
-        git(w, &["commit", "-am", "Resolve"])?;
+        fs::write(repair.join("draft"), "private")?;
+        git(w, &["add", "draft"])?;
+        let sha = commit(&files, "turn")?;
+        assert_eq!(commit(&files, "turn")?, sha);
+        assert!(commit(&files, "other-turn").is_err());
+        assert_eq!(
+            git(w, &["show", "-s", "--format=%P", &sha])?,
+            format!("{left} {right}")
+        );
+        assert_eq!(git(w, &["diff", "--cached", "--name-only"])?, "draft");
+        git(w, &["reset", "--", "draft"])?;
         assert_eq!(repair_changes(dir, w, &head(w)?)?, ["overlap"]);
         fs::write(repair.join("clean"), "unexpected")?;
         git(w, &["commit", "-am", "Extra"])?;

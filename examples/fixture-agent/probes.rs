@@ -23,6 +23,8 @@ pub(super) fn run(name: &str, args: &[String]) -> Result<()> {
                     "-c",
                     "features.multi_agent_v2=false",
                     "exec",
+                    "--sandbox",
+                    "read-only",
                     "resume",
                     "--json",
                     "abc",
@@ -205,6 +207,81 @@ pub(super) fn run(name: &str, args: &[String]) -> Result<()> {
                 json!({"id":prompt["id"],"result":{"stopReason":"end_turn","usage":{
                     "totalTokens":170,"inputTokens":100,"outputTokens":20,"cachedReadTokens":50,"thoughtTokens":5
                 }}})
+            );
+        }
+        "mock-hermes-edits" | "mock-agy-edits" => {
+            ensure!(next(&mut input)?["method"] == "initialize");
+            println!(
+                "{}",
+                json!({"id":1,"result":{"agentCapabilities":{"loadSession":true}}})
+            );
+            let session = next(&mut input)?;
+            let resumed = session["method"] == "session/load";
+            ensure!(
+                session["method"] == "session/new"
+                    || (resumed && session["params"]["sessionId"] == "saved")
+            );
+            let hermes = name == "mock-hermes-edits";
+            let config = if hermes {
+                "edit_approval_policy"
+            } else {
+                "mode"
+            };
+            let edit_value = if hermes {
+                "workspace_session"
+            } else {
+                "accept-edits"
+            };
+            let legacy = if hermes {
+                "accept_edits"
+            } else {
+                "accept-edits"
+            };
+            let cwd = std::env::current_dir()?;
+            let fallback = cwd.ends_with("fallback");
+            let current = if cwd.ends_with("enabled") {
+                edit_value
+            } else {
+                "default"
+            };
+            let options = if fallback {
+                json!([{"value":"session"}])
+            } else {
+                json!([{"value":"default"},{"value":"session"},{"value":edit_value}])
+            };
+            let session_id = if resumed { "saved" } else { "new" };
+            let mode = json!({"category":"mode","type":"select","id":config,"currentValue":current,"options":options});
+            println!(
+                "{}",
+                json!({"id":2,"result":{"sessionId":session_id,"configOptions":[mode],
+                "modes":{"currentModeId":"default","availableModes":[{"id":legacy}]}}})
+            );
+            if !cwd.ends_with("enabled") && !cwd.ends_with("coordinator") {
+                let change = next(&mut input)?;
+                ensure!(change["params"]["sessionId"] == session_id);
+                if fallback {
+                    ensure!(
+                        change["method"] == "session/set_mode"
+                            && change["params"]["modeId"] == legacy
+                    );
+                } else {
+                    ensure!(
+                        change["method"] == "session/set_config_option"
+                            && change["params"]["configId"] == config
+                            && change["params"]["value"] == edit_value
+                    );
+                }
+                println!("{}", json!({"id":change["id"],"result":{}}));
+            }
+            let prompt = next(&mut input)?;
+            ensure!(prompt["method"] == "session/prompt");
+            println!(
+                "{}",
+                json!({"method":"session/update","params":{"sessionId":session_id,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}})
+            );
+            println!(
+                "{}",
+                json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}})
             );
         }
         "mock-acp" | "mock-desktop-acp" => {

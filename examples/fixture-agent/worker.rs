@@ -170,6 +170,11 @@ pub(super) fn respond(prompt: &str, ctx: &Value) -> Result<Value> {
         }
     };
     fs::write(&name, content)?;
+    if id.starts_with("resolve-") {
+        return Ok(
+            json!({"status":"ready","files":[name],"message":"Reviewed the overlap resolution."}),
+        );
+    }
     if id == "export" {
         return Ok(json!({"status":"ready","files":[name],"message":"Reviewed the quote export."}));
     }

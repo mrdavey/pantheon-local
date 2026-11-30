@@ -9,4 +9,4 @@ Milestone ({id}): {goal}
 Allowed repo-relative paths (an empty list leaves scope to the milestone): {paths}
 Answer to your question: {answer}
 Messages: {notes}
-If your sandbox protects Git metadata, finish and verify your edits normally. For an ordinary milestone, return status "ready" with the exact reviewed files (including deletions) and a validation summary. Pantheon will commit these files in the private checkout. Never change sandbox settings to make Git writable. For merge repairs, report a blocker if you cannot commit the merge.
+If your sandbox protects Git metadata, finish and verify your edits, then return status "ready" with the exact reviewed files (including deletions) and a validation summary. For a merge, resolve and name every conflicted file. Pantheon stages the reviewed files and commits the merge with both parents in your private checkout.

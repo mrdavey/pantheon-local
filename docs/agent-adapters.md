@@ -7,7 +7,7 @@ A custom executable is the shortest way to connect another coding agent. Registe
 ```
 
 1. Implement `--version` and `turn-v1`. Read one JSON request from standard input and write newline-delimited JSON to standard output. See the [request, events, and result examples](architecture.md#native-adapters) and [fixture agent](../examples/fixture-agent/main.rs).
-2. Use the supplied working directory and role. Pass the prompt to the native harness with its normal account, skill discovery, and permissions. Return a session identifier when the harness supports resuming. Workers must return the commit they actually created.
+2. Use the supplied working directory and role. Pass the prompt to the native harness with its normal account, skill discovery, and permissions. Return a session identifier when the harness supports resuming. Give workers edit access to their assigned checkout. A worker reports the commit it created, or returns `ready` with exact reviewed file paths and a validation summary when its sandbox protects Git. For a merge repair, resolve and name every conflicted file. Pantheon records the two-parent commit.
 3. Stream public progress events and emit one final result. Report provider errors and handle cancellation of the process group. Include token and cost fields only when the provider supplies reliable measurements. Document which model settings and delegation controls the harness supports.
 4. Open **Agent setup**, choose **Check again**, and exercise the roles you support in a disposable project. Cover normal completion, missing credentials, failure, cancellation, and resume with deterministic fixtures. Keep optional native account tests separate.
 

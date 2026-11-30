@@ -258,8 +258,7 @@ impl Engine {
             );
         }
         if !s(&t, "conflict").is_empty() {
-            prompt +=
-                "\nResolve the merge in progress. Preserve both requirements and commit the merge.";
+            prompt += "\nResolve the merge in progress. Preserve both requirements. Commit the merge or return the reviewed resolution files with status \"ready\".";
         }
         if num(&t["handoff_retries"]) > 0 {
             prompt += &format!("\nPrevious receipt error: {}.", s(&t, "receipt_error"));
@@ -484,13 +483,23 @@ impl Engine {
                         r["tasks"][i]["state"] = json!("pending");
                     } else if outcome["status"] == "ready" {
                         let t = &r["tasks"][i];
-                        ensure!(
-                            s(t, "conflict").is_empty(),
-                            "a merge repair must commit both parents"
-                        );
+                        let source = self
+                            .root(r)
+                            .join("candidates")
+                            .join(s(t, "conflict"))
+                            .join("source");
+                        let base = s(t, "base");
+                        let handoff = if s(t, "conflict").is_empty() {
+                            project::HandoffBase::Milestone(base)
+                        } else {
+                            project::HandoffBase::Merge {
+                                head: base,
+                                source: &source,
+                            }
+                        };
                         let sha = project::commit_handoff(
                             s(t, "workspace"),
-                            s(t, "base"),
+                            handoff,
                             id,
                             s(turn, "id"),
                             &strings(&outcome["files"]),

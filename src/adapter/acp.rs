@@ -157,6 +157,54 @@ fn category<'a>(settings: &'a Value, key: &str) -> Option<&'a Value> {
         .find(|s| s["category"] == key && s["type"] == "select")
 }
 
+/// The config picker and the legacy mode list can use different IDs for the same edit policy.
+fn enable_worker_edits<F: Fn(Value)>(
+    client: &mut Client<F>,
+    settings: &Value,
+    modes: &Value,
+) -> Result<()> {
+    for setting in settings
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["category"] == "mode" && s["type"] == "select")
+    {
+        let choice = options(setting).find(|v| {
+            matches!(*v, "accept_edits" | "accept-edits")
+                || (*v == "workspace_session" && setting["id"] == "edit_approval_policy")
+        });
+        if let Some(value) = choice {
+            if setting["currentValue"] != value {
+                let reply = client.set_choice(setting, value)?;
+                if let Some(actual) = reply["configOptions"]
+                    .as_array()
+                    .and_then(|opts| opts.iter().find(|o| o["id"] == setting["id"]))
+                {
+                    ensure!(
+                        actual["currentValue"] == value,
+                        "ACP did not enable workspace edits"
+                    );
+                }
+            }
+            return Ok(());
+        }
+    }
+    if let Some(value) = modes["availableModes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|mode| mode["id"].as_str())
+        .find(|id| matches!(*id, "accept_edits" | "accept-edits"))
+        && modes["currentModeId"] != value
+    {
+        client.call(
+            "session/set_mode",
+            json!({"sessionId":client.session, "modeId":value}),
+        )?;
+    }
+    Ok(())
+}
+
 // Inspect a new ACP session without submitting a prompt. Select the model first:
 // several harnesses replace the effort choices when the model changes.
 fn qualify<F: Fn(Value)>(
@@ -409,24 +457,8 @@ pub(super) fn exchange(
             .or_else(|| category(settings, "model").and_then(|s| s["currentValue"].as_str()))
             .or_else(|| session_info["models"]["currentModelId"].as_str())
             .map(str::to_owned);
-        if r["role"] == "worker" && r["profile"]["kind"] == "hermes" {
-            let modes = &session_info["modes"];
-            if let Some(setting) = category(settings, "mode") {
-                if setting["currentValue"] != "accept_edits"
-                    && options(setting).any(|v| v == "accept_edits")
-                {
-                    c.set_choice(setting, "accept_edits")?;
-                }
-            } else if modes["currentModeId"] != "accept_edits"
-                && modes["availableModes"]
-                    .as_array()
-                    .is_some_and(|rows| rows.iter().any(|m| m["id"] == "accept_edits"))
-            {
-                c.call(
-                    "session/set_mode",
-                    json!({"sessionId":c.session,"modeId":"accept_edits"}),
-                )?;
-            }
+        if r["role"] == "worker" {
+            enable_worker_edits(&mut c, settings, &session_info["modes"])?;
         }
     }
     c.text.clear();

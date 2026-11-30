@@ -205,23 +205,21 @@ fn args(request: &Value) -> Vec<String> {
         "custom" => args.push("turn-v1"),
         "codex" if role == "chat" || codex_mail::enabled(request) => args.push("app-server"),
         "codex" => {
-            args.push("exec");
+            args.extend([
+                "exec",
+                "--sandbox",
+                if role == "worker" {
+                    "workspace-write"
+                } else {
+                    "read-only"
+                },
+            ]);
             if !session.is_empty() {
                 args.push("resume")
             }
             args.push("--json");
             if matches!(role, "advisor" | "chat" | "observer" | "pricing") {
                 args.push("--skip-git-repo-check")
-            }
-            if session.is_empty() {
-                args.extend([
-                    "--sandbox",
-                    if role == "worker" {
-                        "workspace-write"
-                    } else {
-                        "read-only"
-                    },
-                ])
             }
             if role == "advisor" {
                 args.extend([
@@ -245,6 +243,9 @@ fn args(request: &Value) -> Vec<String> {
             }
             if role != "advisor" && !effort.is_empty() {
                 args.extend(["--effort", effort]);
+            }
+            if role == "worker" {
+                args.extend(["--permission-mode", "acceptEdits"]);
             }
             if role == "worker" && !native_children {
                 args.extend(["--disallowedTools", "Agent", "Task"]);
@@ -588,6 +589,18 @@ mod tests {
                             .to_owned()
                         )
                     );
+                    if kind == "codex" {
+                        assert!(
+                            cli.windows(2)
+                                .any(|p| p == ["--sandbox", "workspace-write"])
+                        );
+                    }
+                    if kind == "claude" {
+                        assert!(
+                            cli.windows(2)
+                                .any(|p| p == ["--permission-mode", "acceptEdits"])
+                        );
+                    }
                     let disabled = if kind == "codex" {
                         "agents.enabled=false"
                     } else {
@@ -832,6 +845,31 @@ mod tests {
             usage[0]["models"]["gemini-fixture"]["breakdown"],
             json!({"input":100,"output":20,"cached":50,"cache_write":0})
         );
+        Ok(())
+    }
+    #[test]
+    fn acp_workers_enable_only_workspace_edits_on_new_and_resumed_sessions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        for (kind, fixture) in [
+            ("hermes", "mock-hermes-edits"),
+            ("antigravity", "mock-agy-edits"),
+        ] {
+            let executable = native_fixture(temp.path(), fixture)?;
+            for case in ["picker", "fallback", "enabled", "coordinator"] {
+                let dir = temp.path().join(kind).join(case);
+                fs::create_dir_all(&dir)?;
+                for session in ["", "saved"] {
+                    let request = json!({"profile":{"kind":kind,"executable":executable},"role":if case == "coordinator" { "coordinator" } else { "worker" }, "session":session,"dir":dir,"prompt":"fixture"});
+                    let result = run(&request, None, |_| {});
+                    assert_eq!(
+                        result["session"],
+                        if session.is_empty() { "new" } else { "saved" },
+                        "{result}"
+                    );
+                    assert!(result["error"].is_null(), "{result}");
+                }
+            }
+        }
         Ok(())
     }
     #[test]
