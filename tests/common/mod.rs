@@ -43,6 +43,18 @@ pub fn git(path: &Path, args: &[&str]) -> Result<String> {
     );
     Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
 }
+pub fn swarm_binary() -> Result<PathBuf> {
+    let test = std::env::current_exe()?;
+    let archive = test
+        .parent()
+        .filter(|d| d.ends_with("tests"))
+        .and_then(Path::parent)
+        .map(|d| d.join("swarm"))
+        .filter(|p| p.is_file());
+    Ok(archive
+        .or_else(|| std::env::var_os("SWARM_BIN").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_swarm"))))
+}
 pub fn repo(path: &Path) -> Result<PathBuf> {
     fs::create_dir(path)?;
     git(path, &["init", "-b", "main"])?;
@@ -127,16 +139,7 @@ impl Service {
         Ok(svc)
     }
     fn start(&mut self) -> Result<()> {
-        let test = std::env::current_exe()?;
-        let archive = test
-            .parent()
-            .filter(|d| d.ends_with("tests"))
-            .and_then(Path::parent)
-            .map(|d| d.join("swarm"))
-            .filter(|p| p.is_file());
-        let binary = archive
-            .or_else(|| std::env::var_os("SWARM_BIN").map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_swarm")));
+        let binary = swarm_binary()?;
         self.child = Some(
             isolated_git_environment(&mut Command::new(binary))
                 .arg("serve")

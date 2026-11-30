@@ -709,15 +709,12 @@ pub fn land(repo: &str, reference: &str, base: &str, candidate: &str) -> Result<
                 "target checkout has a Git operation in progress"
             );
         }
-        ensure!(
-            status(checkout)?.is_empty(),
-            "target checkout has local changes"
-        );
+        // Git's no-overwrite fast-forward also checks untracked and ignored paths for collisions.
+        check_snapshot(checkout, base).context("target checkout has local changes or moved")?;
         ensure!(
             git(checkout, &["symbolic-ref", "--quiet", "HEAD"])? == reference,
             "target checkout changed branches"
         );
-        ensure!(head(checkout)? == base, "target checkout moved");
         let branch = reference.trim_start_matches("refs/heads/");
         git(
             checkout,
@@ -1043,6 +1040,36 @@ mod tests {
         git(worker, &["rebase", "--abort"])?;
         land(dir, target, &base, &candidate)?;
         assert_eq!(head(worker)?, candidate);
+        Ok(())
+    }
+
+    #[test]
+    fn landing_preserves_untracked_evidence_and_rejects_collisions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = init(temp.path())?;
+        let repo = open(dir, &[], true)?;
+        git(dir, &["switch", "-c", "candidate"])?;
+        let target = temp.path().join("result");
+        fs::write(&target, "candidate")?;
+        git(dir, &["add", "result"])?;
+        git(dir, &["commit", "-m", "Candidate"])?;
+        let candidate = head(dir)?;
+        git(dir, &["switch", "main"])?;
+        fs::write(&target, "local evidence")?;
+        for ignored in [false, true] {
+            if ignored {
+                fs::write(temp.path().join(".git/info/exclude"), "/result\n")?;
+            }
+            assert!(land(dir, &repo.target, &repo.head, &candidate).is_err());
+            assert_eq!(head(dir)?, repo.head);
+            assert_eq!(fs::read_to_string(&target)?, "local evidence");
+        }
+        let evidence = temp.path().join("campaign evidence");
+        fs::rename(&target, &evidence)?;
+        land(dir, &repo.target, &repo.head, &candidate)?;
+        assert_eq!(head(dir)?, candidate);
+        assert_eq!(fs::read_to_string(&evidence)?, "local evidence");
+        assert_eq!(fs::read_to_string(&target)?, "candidate");
         Ok(())
     }
 

@@ -58,6 +58,22 @@ enum Action {
     Feedback(Change),
     AnswerInbox(Change),
     RetryCoordinator(Change),
+    RecheckCandidate(Change),
+    /// Run the named commit and approved checks as your local account, then record their result.
+    VerifyOnHost {
+        run: String,
+        #[arg(long)]
+        candidate: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        recipe: PathBuf,
+        /// Local JSON array of check-specific environment maps.
+        #[arg(long)]
+        check_env: Option<PathBuf>,
+    },
+    /// Record an already completed local host verification after the run becomes idle.
+    RecordVerification(Change),
     UpdateSuite(Change),
     Select(Change),
     KeepBaseline(Change),
@@ -73,6 +89,8 @@ enum Action {
     ResumeRelease(Change),
     CancelRelease(Change),
     ReconcileRelease(Change),
+    #[command(name = "_probe-socket", hide = true)]
+    ProbeSocket,
     #[command(name = "_supervise", hide = true)]
     Supervise {
         dir: PathBuf,
@@ -345,6 +363,12 @@ pub fn execute() -> Result<()> {
         .unwrap_or("open")
         .to_owned();
     let action = Cli::parse_from(args).command.unwrap_or(Action::Open);
+    if matches!(action, Action::ProbeSocket) {
+        let path = std::env::temp_dir().join("diagnostic.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(&path)?;
+        println!("Bound {}", path.display());
+        return Ok(());
+    }
     if let Action::Supervise { dir } = action {
         return supervisor::supervise(&dir);
     }
@@ -372,6 +396,37 @@ pub fn execute() -> Result<()> {
             bail!("Pantheon Local is running. Use the link in its Terminal window.")
         }
         Action::Serve { listen } => return service::serve(&dir, &listen, false),
+        Action::VerifyOnHost {
+            run,
+            candidate,
+            commit,
+            recipe: approved,
+            check_env,
+        } => {
+            let session = Session::load(&dir)?;
+            let current: Value = Session::client(Duration::from_secs(30))?
+                .get(format!("{}/api/runs/{run}", session.url))
+                .bearer_auth(&session.token)
+                .send()?
+                .error_for_status()?
+                .json()?;
+            ensure!(current["id"] == run, "unexpected run");
+            let id = crate::host_verification::execute(
+                &dir.join("runs").join(&run),
+                &current,
+                &candidate,
+                &commit,
+                &recipe(&approved)?,
+                check_env.as_deref(),
+            )?;
+            eprintln!(
+                "Verified receipt {id}. If the run is busy, use swarm record-verification {run} --task {id}."
+            );
+            (
+                format!("runs/{run}"),
+                Some(json!({"kind":"record-verification","task":id})),
+            )
+        }
         Action::Doctor => {
             let setup = service::setup(&dir)?;
             println!("Profiles: {}", dir.join("profiles.json").display());
@@ -410,7 +465,7 @@ pub fn execute() -> Result<()> {
                 (kind == "preview").then_some(Value::Null),
             )
         }
-        Action::Supervise { .. } => unreachable!(),
+        Action::ProbeSocket | Action::Supervise { .. } => unreachable!(),
         Action::SupersedeMilestone {
             run,
             task,
@@ -432,6 +487,8 @@ pub fn execute() -> Result<()> {
         | Action::Land(c)
         | Action::Feedback(c)
         | Action::AnswerInbox(c)
+        | Action::RecordVerification(c)
+        | Action::RecheckCandidate(c)
         | Action::RetryCoordinator(c)
         | Action::UpdateSuite(c)
         | Action::Select(c)

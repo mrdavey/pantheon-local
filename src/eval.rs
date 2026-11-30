@@ -325,6 +325,7 @@ pub fn inputs(value: &Value, commit: &str) -> Result<String> {
             .context("case must be an object")?
             .remove("driver");
     }
+    frozen["scratch_environment"] = json!(["private-temp-v1", env::consts::OS]);
     crate::compat::inputs_digest(&frozen, commit, &json!(binaries))
 }
 
@@ -349,12 +350,27 @@ fn resolve_sandbox_path(p: &Path) -> Result<PathBuf> {
     Ok(p.to_owned())
 }
 
-pub fn command(dir: &Path, data: &Path, args: &[String], scope: &Value) -> Result<Command> {
-    scoped_command(dir, data, args, scope, None)
+/// Browser singleton sockets must fit in sockaddr_un even on deeply nested installations.
+pub(crate) fn scratch_dir() -> Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix("pt-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .context("create private evaluator temp directory")
+}
+pub fn command(
+    dir: &Path,
+    data: &Path,
+    scratch: &Path,
+    args: &[String],
+    scope: &Value,
+) -> Result<Command> {
+    scoped_command(dir, data, scratch, args, scope, None)
 }
 fn scoped_command(
     dir: &Path,
     data: &Path,
+    scratch: &Path,
     args: &[String],
     scope: &Value,
     driver: Option<&str>,
@@ -371,13 +387,16 @@ fn scoped_command(
         let dir_resolved = resolve_sandbox_path(dir)?;
         let data_resolved = resolve_sandbox_path(data)?;
         ensure!(
-            dir_resolved != Path::new("/") && data_resolved != Path::new("/"),
+            dir_resolved != Path::new("/")
+                && data_resolved != Path::new("/")
+                && resolve_sandbox_path(scratch)? != Path::new("/"),
             "invalid sandbox directory"
         );
         let outside = format!(
-            "(require-not (subpath {})) (require-not (subpath {}))",
+            "(require-not (subpath {})) (require-not (subpath {})) (require-not (subpath {}))",
             quoted(dir)?,
-            quoted(data)?
+            quoted(data)?,
+            quoted(scratch)?
         );
         let mut policy = format!(
             "(version 1) (allow default) (deny file-write* (require-all {outside} (require-not (literal \"/dev/null\")))) "
@@ -435,8 +454,10 @@ fn scoped_command(
     // Describe the already-applied OS profile to checks that start sandboxed subprocesses.
     if cfg!(target_os = "macos") {
         cmd.env("SWARM_EVAL_SANDBOX", "macos-seatbelt");
+        cmd.env("MAC_CHROMIUM_TMPDIR", scratch);
     }
-    for k in ["HOME", "TMPDIR", "SWARM_DATA_DIR"] {
+    cmd.env("TMPDIR", scratch);
+    for k in ["HOME", "SWARM_DATA_DIR"] {
         cmd.env(k, data);
     }
     Ok(cmd)
@@ -573,7 +594,8 @@ fn measure(
             .filter(|s| !s.is_empty())
             .cloned()
             .collect::<Vec<_>>();
-        let mut cmd = scoped_command(dir, data, &args, scope, Some(&c.driver))?;
+        let scratch = scratch_dir()?;
+        let mut cmd = scoped_command(dir, data, scratch.path(), &args, scope, Some(&c.driver))?;
         cmd.stderr(log.try_clone()?);
         let input = json!({"input":c.input,"expected":c.expected,"sample":n,"seed":seed});
         Ok(serde_json::from_slice(&execute(
@@ -593,6 +615,88 @@ fn measure(
     }
     sample
 }
+#[cfg(target_os = "macos")]
+fn browser_diagnosis(
+    jobdir: &Path,
+    cwd: &Path,
+    data: &Path,
+    scope: &Value,
+) -> Result<Option<String>> {
+    let recent =
+        crate::supervisor::log_tail(&jobdir.join("events.log"), 65_536)?.to_ascii_lowercase();
+    if !["chrome", "chromium", "singleton", "browsertype.launch"]
+        .iter()
+        .any(|word| recent.contains(word))
+    {
+        return Ok(None);
+    }
+    let scratch = scratch_dir()?;
+    let helper = std::env::current_exe()?;
+    let args = [
+        helper.to_string_lossy().into_owned(),
+        "_probe-socket".to_owned(),
+    ];
+    let diagnostic_log = jobdir.join("browser-diagnostic.log");
+    let stderr = File::create(&diagnostic_log)?;
+    let mut socket = command(cwd, data, scratch.path(), &args, scope)?;
+    socket.stderr(stderr.try_clone()?);
+    let mut summary = match execute(
+        &mut socket,
+        None,
+        true,
+        Instant::now() + Duration::from_secs(4),
+    ) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).trim().to_owned(),
+        Err(e) => format!(
+            "Private Unix socket failed ({e}): {}",
+            crate::supervisor::log_tail(&diagnostic_log, 500)?.trim()
+        ),
+    };
+    let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    if !Path::new(chrome).is_file() {
+        summary.push_str(". Installed Chrome is unavailable.");
+        return Ok(Some(summary));
+    }
+    let args = [
+        chrome.to_owned(),
+        "--headless".into(),
+        "--no-first-run".into(),
+        "--disable-background-networking".into(),
+        format!(
+            "--user-data-dir={}",
+            scratch.path().join("profile").display()
+        ),
+        "--dump-dom".into(),
+        "data:text/html,<title>pantheon-probe</title>".into(),
+    ];
+    let mut browser = command(cwd, data, scratch.path(), &args, scope)?;
+    browser.stderr(stderr);
+    let result = execute(
+        &mut browser,
+        None,
+        true,
+        Instant::now() + Duration::from_secs(12),
+    );
+    let output = crate::supervisor::log_tail(&diagnostic_log, 32_768)?;
+    let rendered =
+        result.is_ok_and(|v| String::from_utf8_lossy(&v).contains("<title>pantheon-probe</title>"));
+    summary.push_str(chrome_probe_result(rendered, &output));
+    Ok(Some(summary))
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn chrome_probe_result(rendered: bool, stderr: &str) -> &'static str {
+    if rendered {
+        ". Installed Chrome rendered a local page with its native sandbox."
+    } else if stderr.contains("sandbox initialization failed: Operation not permitted")
+        || stderr.contains("Failed to initialize sandbox")
+    {
+        ". Installed Chrome could not initialize its native sandbox inside macOS Seatbelt. Use a compatible runner for checks that require the browser sandbox."
+    } else {
+        ". Installed Chrome did not render a local page with its native sandbox. See browser-diagnostic.log in this turn."
+    }
+}
+
 pub fn supervise(jobdir: &Path, job: &Value, log: &mut File) -> Result<()> {
     let value = &job["recipe"];
     validate(value)?;
@@ -616,14 +720,31 @@ pub fn supervise(jobdir: &Path, job: &Value, log: &mut File) -> Result<()> {
     fs::create_dir_all(&data)?;
     let deadline = Instant::now() + TIMEOUT;
     let checks: Result<()> = (|| {
-        for args in recipe.checks() {
+        let scratch = scratch_dir()?;
+        writeln!(
+            log,
+            "[environment] private temporary directory {}",
+            scratch.path().display()
+        )?;
+        for (index, args) in recipe.checks().iter().enumerate() {
             writeln!(log, "[check] {args:?}")?;
-            let mut cmd = command(Path::new(dir), &data, args, &job["scope"])?;
+            let mut cmd = command(Path::new(dir), &data, scratch.path(), args, &job["scope"])?;
             cmd.stdout(log.try_clone()?).stderr(log.try_clone()?);
-            execute(&mut cmd, None, false, deadline)?;
+            execute(&mut cmd, None, false, deadline)
+                .map_err(|e| anyhow::anyhow!("check {} ({}): {e:#}", index + 1, args[0]))?;
         }
         Ok(())
     })();
+    #[cfg(target_os = "macos")]
+    let checks = checks.map_err(|err| {
+        match browser_diagnosis(jobdir, Path::new(dir), &data, &job["scope"]) {
+            Ok(Some(note)) => {
+                let _ = writeln!(log, "[environment] {note}");
+                anyhow::anyhow!("{err:#}. {note}")
+            }
+            _ => err,
+        }
+    });
     if !recipe.cases().is_empty() {
         ensure!(
             job["inputs"] == inputs(value, commit)?,
@@ -748,6 +869,13 @@ pub(crate) fn summarize(value: &Value, report: &Value) -> Result<(String, String
 mod tests {
     use super::*;
     #[test]
+    fn browser_diagnostics_distinguish_a_rendered_page_from_sandbox_and_launch_failures() {
+        let sandbox = "renderer: sandbox initialization failed: Operation not permitted";
+        assert!(chrome_probe_result(false, sandbox).contains("macOS Seatbelt"));
+        assert!(chrome_probe_result(true, sandbox).contains("rendered a local page"));
+        assert!(chrome_probe_result(false, "profile in use").contains("browser-diagnostic.log"));
+    }
+    #[test]
     fn receipt_handles_closed_writer_and_enforces_one_deadline() -> Result<()> {
         let (stream, mut writer) = std::os::unix::net::UnixStream::pair()?;
         writer.write_all(b"final receipt")?;
@@ -819,10 +947,17 @@ mod tests {
         fs::write(r.path().join("token.json"), "private").unwrap();
         let helper = crate::test_examples::native_fixture(&source, "mock-sandbox").unwrap();
         let args = [helper.to_str().unwrap().to_owned()];
-        let output = command(&source, &data, &args, &json!({"state":r.path()}))
-            .unwrap()
-            .output()
-            .unwrap();
+        let scratch = scratch_dir().unwrap();
+        let output = command(
+            &source,
+            &data,
+            scratch.path(),
+            &args,
+            &json!({"state":r.path()}),
+        )
+        .unwrap()
+        .output()
+        .unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -833,7 +968,7 @@ mod tests {
                 && data.join("inside").exists()
                 && !r.path().join("outside").exists()
         );
-        assert!(command(Path::new("/"), &data, &args, &json!({})).is_err());
+        assert!(command(Path::new("/"), &data, scratch.path(), &args, &json!({})).is_err());
     }
     #[test]
     fn empty_rule_and_explicit_nulls_normalize_cleanly() -> Result<()> {

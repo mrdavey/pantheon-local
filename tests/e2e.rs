@@ -355,6 +355,112 @@ fn finished_run_keeps_agents_and_transcripts_after_restart() -> Result<()> {
 }
 
 #[test]
+fn recovered_evaluator_rechecks_the_pinned_candidate_without_new_work() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let project = repo(&tmp.path().join("repo"))?;
+    let gate = tmp.path().join("resource-available");
+    let svc = Service::new(tmp.path())?;
+    let url = start(
+        &svc,
+        &project,
+        "Compare approaches",
+        json!({
+            "coordinator":"second","compare":true,"delivery":"review",
+            "recipe":{"checks":[["test","-f",gate]]}
+        }),
+    )?;
+    let failed = svc.wait_state(&url, "review")?;
+    let candidate = rows(&failed["candidates"])
+        .iter()
+        .find(|c| c["state"] == "failed")
+        .context("failed check")?;
+    let id = candidate["id"].as_str().unwrap();
+    let turn_count = |r: &Value, role: &str| {
+        rows(&r["turns"])
+            .iter()
+            .filter(|t| t["role"] == role)
+            .count()
+    };
+    fs::write(&gate, "")?;
+    svc.post(
+        &url,
+        &json!({"kind":"recheck-candidate","candidate":id,"text":"Test resource restored"}),
+    )?;
+    let ready = svc.wait_state(&url, "review")?;
+    let retried = rows(&ready["candidates"])
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap();
+    assert_eq!(retried["state"], "passed", "{retried}");
+    assert_eq!(retried["commit"], candidate["commit"]);
+    assert_ne!(retried["log"], candidate["log"]);
+    assert_eq!(ready["policy"], failed["policy"]);
+    assert_eq!(turn_count(&ready, "eval"), turn_count(&failed, "eval") + 1);
+    assert_eq!(turn_count(&ready, "worker"), turn_count(&failed, "worker"));
+    assert!(
+        svc.post(
+            &url,
+            &json!({"kind":"recheck-candidate","candidate":id,"text":"repeat"})
+        )
+        .is_err()
+    );
+    let second = rows(&ready["candidates"])
+        .iter()
+        .find(|c| c["state"] == "failed")
+        .context("other candidate")?;
+    let run_id = ready["id"].as_str().unwrap();
+    let checked_recipe = tmp.path().join("approved.json");
+    fs::write(
+        &checked_recipe,
+        serde_json::to_vec(&ready["input"]["recipe"])?,
+    )?;
+    let verify = |sha: &str| -> Result<std::process::Output> {
+        Ok(std::process::Command::new(swarm_binary()?)
+            .env("SWARM_STATE_DIR", &svc.state)
+            .args([
+                "verify-on-host",
+                run_id,
+                "--candidate",
+                second["id"].as_str().unwrap(),
+                "--commit",
+                sha,
+                "--recipe",
+            ])
+            .arg(&checked_recipe)
+            .output()?)
+    };
+    assert!(
+        !verify("0000000000000000000000000000000000000000")?
+            .status
+            .success()
+    );
+    assert!(
+        svc.post(
+            &url,
+            &json!({"kind":"record-verification","task":"../../untrusted"})
+        )
+        .is_err()
+    );
+    assert!(svc.post(&url,&json!({"kind":"record-verification","task":"aaaaaaaaaaaaaaaaaaaaaaaa","checks":[{"exit":0}]})).is_err());
+    let output = verify(second["commit"].as_str().unwrap())?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let recorded = svc.wait_state(&url, "review")?;
+    let verified = item(&recorded["candidates"], "id", &second["id"])?;
+    assert_eq!(verified["state"], "passed");
+    assert_eq!(verified["verification_source"], "local-operator");
+    let replay = svc.post(
+        &url,
+        &json!({"kind":"record-verification","task":verified["verification_turn"]}),
+    )?;
+    assert_eq!(turn_count(&replay, "eval"), turn_count(&recorded, "eval"));
+    Ok(())
+}
+
+#[test]
 fn token_budget_pauses_before_workers_and_only_passing_alternative_lands() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let project = repo(&tmp.path().join("repo"))?;

@@ -567,6 +567,7 @@ impl Engine {
                 | "change"
                 | "approve"
                 | "update-suite"
+                | "recheck-candidate"
                 | "land"
         ) {
             r["interventions"] = json!(num(&r["interventions"]) + 1)
@@ -595,6 +596,8 @@ impl Engine {
                 _ => bail!("unknown inbox item"),
             };
             item["inbox_dismissed"] = json!(kind == "dismiss-issue");
+        } else if kind == "record-verification" {
+            self.record_host_verification(&mut r, task)?;
         } else if kind == "new-round" {
             self.new_round(&mut r, text)?
         } else if kind == "update-suite" {
@@ -959,6 +962,74 @@ impl Engine {
             let _ = dir.keep();
         }
         Ok(r)
+    }
+    fn record_host_verification(&self, r: &mut Value, id: &str) -> Result<()> {
+        ensure!(
+            id.len() == 24 && id.bytes().all(|v| v.is_ascii_hexdigit()),
+            "invalid verification receipt"
+        );
+        if find(&r["turns"], id)
+            .is_some_and(|i| r["turns"][i]["verification_source"] == "local-operator")
+        {
+            return Ok(());
+        }
+        ensure!(
+            matches!(s(r, "state"), "blocked" | "review")
+                && !suite_in_use(r)
+                && s(r, "landing").is_empty()
+                && r["combination"].is_null()
+                && !budget(r),
+            "wait for the current evaluation to finish"
+        );
+        let dir = self.jobdir(r, id);
+        let receipt =
+            read(dir.join("host-receipt.json")).context("no completed local verifier receipt")?;
+        let candidate = s(&receipt, "candidate");
+        crate::host_verification::validate(
+            r,
+            candidate,
+            s(&receipt, "commit"),
+            &receipt["recipe"],
+        )?;
+        ensure!(
+            receipt["id"] == id
+                && receipt["run"] == r["id"]
+                && receipt["round"] == r["round"]
+                && receipt["policy"] == r["policy"]
+                && receipt["log_sha256"] == eval::hash_file(&dir.join("events.log"))?,
+            "verification evidence does not match this run"
+        );
+        let checks = a(&receipt["recipe"]["checks"]);
+        let results = a(&receipt["checks"]);
+        ensure!(
+            results.len() == checks.len()
+                && results
+                    .iter()
+                    .zip(checks)
+                    .all(|(res, cmd)| res["exit"] == 0 && res["argv"] == *cmd),
+            "missing passing check evidence"
+        );
+        let i = index(&r["candidates"], candidate)?;
+        ensure!(
+            matches!(s(&r["candidates"][i], "state"), "failed" | "inconclusive"),
+            "candidate is not awaiting recovery"
+        );
+        let turn = json!({"id":id,"role":"eval","task":candidate,"state":"received","round":r["round"],"policy":r["policy"],"generation":r["generation"],
+            "started":receipt["started"],"completed":receipt["completed"],"verification_source":"local-operator"});
+        push(&mut r["turns"], turn.clone());
+        self.eval_result(r, &turn, &json!({}))?;
+        r["candidates"][i]["verification_source"] = json!("local-operator");
+        r["candidates"][i]["verification_turn"] = json!(id);
+        r["state"] = json!("evaluating");
+        r["selection"] = Value::Null;
+        r["detail"] = json!("");
+        observe(
+            r,
+            "host-verification",
+            candidate,
+            "Operator-approved host checks passed at the pinned commit.",
+        );
+        Ok(())
     }
     pub(super) fn update_suite(&self, r: &mut Value, recipe: Option<Value>) -> Result<()> {
         let paused = r["state"] == "stopped";

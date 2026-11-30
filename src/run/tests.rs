@@ -1140,7 +1140,9 @@ fn detached_head_landing_checks_ancestry_and_allows_retry_after_dirty_checkout()
     project::git(root, &["checkout", "--orphan", "unrelated"])?;
     project::git(root, &["commit", "--allow-empty", "-m", "Unrelated"])?;
     project::git(root, &["switch", "--detach", &base])?;
-    project::git(root, &["commit", "--allow-empty", "-m", "Candidate"])?;
+    fs::write(project.path().join("dirty.txt"), "candidate")?;
+    project::git(root, &["add", "dirty.txt"])?;
+    project::git(root, &["commit", "-m", "Candidate"])?;
     let candidate = project::head(root)?;
     project::git(root, &["switch", "main"])?;
     fs::write(project.path().join("dirty.txt"), "local")?;

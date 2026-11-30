@@ -63,6 +63,7 @@ impl Browser {
         let mut driver_command = Command::new(driver);
         // Chromium on macOS consults this variable before the system temp folder.
         if cfg!(target_os = "macos")
+            && env::var_os("MAC_CHROMIUM_TMPDIR").is_none()
             && let Some(data) = env::var_os("SWARM_DATA_DIR")
         {
             driver_command.env("MAC_CHROMIUM_TMPDIR", data);

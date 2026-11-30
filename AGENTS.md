@@ -44,3 +44,5 @@ Keep worker escalations in coordinator review. Interactive handoffs retain the o
 Keep coordinator follow-ups durable and ordered. Confirm live Codex input against the exact active turn. Use the same agent identities for the message map and its paged conversation history.
 
 Configure workspace edits for worker turns across built-in adapters. Keep the reviewed-file handoff available for merge repairs when Git metadata is protected. Preserve both assigned parents and the original clean auto-merges.
+
+Use private, short-lived temp directories for evaluator and preview sockets. Recheck infrastructure failures against the pinned candidate and the active suite. Keep earlier evaluation logs.

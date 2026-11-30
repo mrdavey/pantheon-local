@@ -123,6 +123,7 @@ fn write_local(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 struct Preview {
+    _scratch: tempfile::TempDir,
     owner: String,
     pgid: nix::unistd::Pid,
     child: Child,
@@ -882,9 +883,11 @@ impl Local {
             .keep();
         let start = (|| -> Result<(SocketAddr, Preview)> {
             let cwd = project::subdir(&source, r["repo"]["Subdir"].as_str().unwrap_or("."))?;
+            let scratch = eval::scratch_dir()?;
             let mut cmd = eval::command(
                 &cwd,
                 &data,
+                scratch.path(),
                 &args,
                 &json!({"repository":r["repo"]["Root"],"common":r["repo"]["Common"],"state":self.dir}),
             )?;
@@ -900,6 +903,7 @@ impl Local {
                 .spawn()?;
             let pgid = nix::unistd::Pid::from_raw(child.id() as i32);
             let mut preview = Preview {
+                _scratch: scratch,
                 owner: owner.to_owned(),
                 pgid,
                 child,

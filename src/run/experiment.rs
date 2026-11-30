@@ -23,6 +23,7 @@ const OBSERVER: &str = r#"You are the Pantheon Local coordinator. Decide which o
 - {"kind":"propose_suite","recipe":{"checks":[["command"]],"cases":[]}} to revise the active suite automatically. Preserve the brief's requirements and retain existing checks unless correcting a broken check. Explain what the change verifies. Include "rule" only when defining measured metrics and an objective. A case can use a known absolute driver or a self-contained interpreted program. Give its observable expectation and why it matters. Do not propose an empty policy.
 - {"kind":"delegate","ref":"parent task ID","tasks":[{"id":"new-slug","goal":"scoped deliverable","worker":"profile","depends":[],"paths":[]}]}. Only a pending, running or questioning parent can receive children. During the working phase, omit ref to assign additional work. When a handoff identifies a defect within the approved brief, assign a new scoped milestone depending on the relevant commits. Children inherit their parent's allowed paths, variant and prerequisites. A child can narrow its paths and must be able to run before its parent finishes.
 - On worker-blocked, diagnose the failure. Use {"kind":"retry_milestone","ref":"blocked task ID","text":"concrete corrective instructions"} when the checkout can be repaired. For a bad base, assign a fresh top-level replacement with delegate, then {"kind":"supersede_milestone","ref":"blocked task ID","replacement":"replacement task ID","text":"why it covers the original goal"}. Reuse a suitable existing replacement. Preserve prerequisites and acceptance criteria. Use class testing for verification. After two automatic retries, choose a replacement or ask for help. After two consecutive blocked replacements, use an already verified replacement or ask for help. Ask only when a decision, permission or external intervention is needed.
+- When an evaluator environment failure is resolved, use {"kind":"recheck_candidate","ref":"failed candidate ID","text":"what changed"} to run the same approved checks on a clean copy of the pinned commit. Use a project repair for a code defect. A macOS Chrome check can bind its socket yet fail to initialize its own nested sandbox. Preserve browser isolation and ask for a compatible runner. Only the operator may authorize host checks for a specific commit and suite.
 - For a blocked run, {"kind":"retry_run","ref":"run ID","text":"diagnosis and how the next attempt should recover"} resumes an interrupted planning, repair or work phase. Use it for a transient scheduler or integration failure after its cause has changed. For failed candidate checks, use {"kind":"repair_candidate","ref":"failed candidate ID","text":"specific correction and checks"} in a blocked run. These actions preserve the active checks.
 - For each failure, inspect its evidence, identify the likely cause and decide whether a safe correction is possible. Record the diagnosis and next step using {"kind":"assess_failure","ref":"observation ID","text":"cause, evidence, and action or reason for waiting"}. This note accompanies any repair action. If an otherwise successful observation reveals a new issue, use assess_failure with that observation ID and describe the issue, then assign the corrective work. Prefer an already verified replacement if it covers the original goal. Ask for help if a repeated attempt would have the same inputs and outcome.
 - Evaluate run, candidate, conversation and release failures. Address recoverable work with available actions or ask a focused question describing the intervention required. Respect approvals, token targets and deployment decisions.
@@ -724,6 +725,14 @@ pub fn finish_observation(run: &mut Value, turn: &Value, result: &Value) -> Resu
                     .context("select a mailbox observation from this review")?;
                 super::mailbox::observer_reply(&mut r, turn, ob, text(action, "text")?, id)?;
             }
+            "recheck_candidate" => {
+                let i = item(&r["candidates"], target)?;
+                ensure!(
+                    num(&r["candidates"][i]["recheck_count"]) < 2,
+                    "candidate recheck limit reached"
+                );
+                recheck_candidate(&mut r, target, text(action, "text")?)?;
+            }
             "retry_run" | "repair_candidate" => {
                 if r["state"] != "blocked" {
                     continue;
@@ -1010,6 +1019,46 @@ fn select(r: &mut Value, act: &Value) -> Result<()> {
     r["selection"] = choice;
     Ok(())
 }
+fn recheck_candidate(r: &mut Value, id: &str, reason: &str) -> Result<()> {
+    ensure!(
+        matches!(s(r, "state"), "blocked" | "review")
+            && r["recipe_approved"] == true
+            && !super::commands::suite_in_use(r)
+            && r["combination"].is_null()
+            && s(r, "landing").is_empty()
+            && !super::budget(r),
+        "wait for a failed evaluation under the approved checks"
+    );
+    let i = item(&r["candidates"], id)?;
+    let c = &r["candidates"][i];
+    ensure!(
+        c["round"] == r["round"]
+            && c["policy"] == r["policy"]
+            && matches!(s(c, "state"), "failed" | "inconclusive")
+            && !s(c, "commit").is_empty(),
+        "choose a failed candidate from the active suite"
+    );
+    let c = &mut r["candidates"][i];
+    c["recheck"] = json!(uid());
+    c["recheck_count"] = json!(num(&c["recheck_count"]) + 1);
+    for key in [
+        "detail",
+        "inputs",
+        "evidence",
+        "score",
+        "eligible",
+        "reported_failure",
+    ] {
+        c.as_object_mut().unwrap().remove(key);
+    }
+    c["state"] = json!("queued");
+    r["state"] = json!("evaluating");
+    r["selection"] = Value::Null;
+    r["detail"] = json!("");
+    observe(r, "candidate-recheck", id, reason);
+    Ok(())
+}
+
 pub fn command(r: &mut Value, act: &Value) -> Result<bool> {
     let kind = s(act, "kind");
     match kind {
@@ -1030,6 +1079,7 @@ pub fn command(r: &mut Value, act: &Value) -> Result<bool> {
                 note,
             );
         }
+        "recheck-candidate" => recheck_candidate(r, s(act, "candidate"), text(act, "text")?)?,
         "retry-coordinator" => r["observer_error"] = json!(""),
         "answer-inbox" => {
             let id = s(act, "task");

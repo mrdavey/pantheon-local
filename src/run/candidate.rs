@@ -183,7 +183,8 @@ impl Engine {
             };
             c["inputs"] = json!(inputs);
             for p in a(&r["candidates"]) {
-                if p["id"] != c["id"]
+                if c["recheck"].is_null()
+                    && p["id"] != c["id"]
                     && p["inputs"] == inputs
                     && p["state"] == "passed"
                     && !s(p, "evidence").is_empty()
@@ -246,16 +247,22 @@ impl Engine {
             {
                 return Ok(());
             }
-            let path = self
-                .root(r)
-                .join("candidates")
-                .join(s(&c, "id"))
-                .join("source");
+            let candidate_dir = self.root(r).join("candidates").join(s(&c, "id"));
+            let integ = self.integration(r);
+            if let Some(attempt) = c["recheck"].as_str() {
+                let path = candidate_dir.join("rechecks").join(attempt);
+                if path.exists() {
+                    fs::remove_dir_all(&path)?;
+                }
+                let dir = path.to_string_lossy();
+                project::clone_repo(&integ, &dir, s(&c, "commit"), "swarm-candidate")?;
+                return self.evaluate(r, i, &dir);
+            }
+            let path = candidate_dir.join("source");
             if path.exists() {
                 fs::remove_dir_all(&path)?
             }
             let dir = path.to_string_lossy();
-            let integ = self.integration(r);
             project::clone_repo(&integ, &dir, s(&c, "base"), "swarm-candidate")?;
             if !yes(&c["baseline"]) {
                 project::apply_commit_policy(s(&r["repo"], "Root"), &dir)?;

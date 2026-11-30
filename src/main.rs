@@ -9,6 +9,7 @@ mod cli;
 mod compat;
 mod eval;
 mod folder_picker;
+mod host_verification;
 mod launch;
 mod metrics;
 mod pricing;

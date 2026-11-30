@@ -468,6 +468,15 @@ pub(super) fn run(name: &str, args: &[String]) -> Result<()> {
             std::thread::sleep(Duration::from_secs(30));
         }
         "mock-sandbox" => {
+            use std::os::unix::fs::PermissionsExt;
+            let scratch = std::env::temp_dir();
+            ensure!(
+                std::env::var_os("MAC_CHROMIUM_TMPDIR").as_deref() == Some(scratch.as_os_str())
+            );
+            ensure!(std::fs::metadata(&scratch)?.permissions().mode() & 0o077 == 0);
+            let _socket = std::os::unix::net::UnixListener::bind(
+                scratch.join("com.google.Chrome.ProcessSingletonSocket"),
+            )?;
             fs::write("inside", "ok")?;
             fs::write(
                 Path::new(&env::var_os("SWARM_DATA_DIR").context("missing data directory")?)
