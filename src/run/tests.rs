@@ -224,6 +224,20 @@ fn chat_retries_keep_the_original_activity_reference() -> Result<()> {
     assert_eq!(engine.store.get("history")?, saved);
     Ok(())
 }
+#[cfg(target_os = "macos")]
+#[test]
+fn browser_runner_guidance_reaches_workers_and_coordinators() -> Result<()> {
+    let (dir, engine) = fixture()?;
+    let run = json!({"id":"browser-guidance"});
+    for role in ["worker", "observe", "chat"] {
+        let context = engine.turn_context(&run, None, role, dir.path())?;
+        let guidance = s(&context, "browser_checks");
+        assert!(guidance.contains("delegated browser testers"));
+        assert!(guidance.contains("compatible runner"));
+    }
+    Ok(())
+}
+
 #[test]
 fn worker_context_only_shares_approved_checks_and_current_peers() {
     let mut r = json!({"answer":"private quotes","recipe_approved":true,"input":{"recipe":{"checks":[["check-contract"]],"rubric":"readable","rule":{"objective":"latency"},"cases":[{"holdback":true,"driver":"/secret","expected":"hidden"}]}},"tasks":[{"id":"self","variant":"first","state":"running"},{"id":"peer","variant":"first","state":"pending"},{"id":"other","variant":"second","state":"running"},{"id":"finished","variant":"first","state":"committed"}]});

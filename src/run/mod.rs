@@ -680,6 +680,12 @@ impl Engine {
         dir: &Path,
     ) -> Result<Value> {
         let mut context = context(r, worker);
+        #[cfg(target_os = "macos")]
+        {
+            context["browser_checks"] = json!(
+                "Run browser checks on an authorized runner that supports the browser sandbox. For checks that need a local server, verify it can listen before starting the browser. Avoid launching desktop Chrome to probe a restricted shell. If browser startup aborts or macOS denies WindowServer, Launch Services or sandbox initialization, stop browser attempts in that environment, including alternate flags and profiles. Pass these limits and any known startup failure to delegated browser testers. Share the evidence with the coordinator, continue independent work, and route the original check to a compatible runner. Keep the check pending until it runs."
+            );
+        }
         if matches!(role, "repair" | "plan") && r["run_recovery_context"].is_object() {
             context["prior_failure_and_recovery"] = r["run_recovery_context"].clone();
         }

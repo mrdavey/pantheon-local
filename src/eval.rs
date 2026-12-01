@@ -624,9 +624,28 @@ fn browser_diagnosis(
 ) -> Result<Option<String>> {
     let recent =
         crate::supervisor::log_tail(&jobdir.join("events.log"), 65_536)?.to_ascii_lowercase();
+    let recent = recent
+        .rsplit_once("\n[check] ")
+        .map_or(recent.as_str(), |(_, last)| last);
     if !["chrome", "chromium", "singleton", "browsertype.launch"]
         .iter()
         .any(|word| recent.contains(word))
+    {
+        return Ok(None);
+    }
+    if let Some(note) = browser_startup_failure(recent) {
+        return Ok(Some(note.to_owned()));
+    }
+    // A socket check is useful for profile lock failures. Other browser output,
+    // including page assertions, already belongs to the original check.
+    if ![
+        "processsingleton",
+        "singletonlock",
+        "singletonsocket",
+        "singleton socket",
+    ]
+    .iter()
+    .any(|marker| recent.contains(marker))
     {
         return Ok(None);
     }
@@ -639,8 +658,8 @@ fn browser_diagnosis(
     let diagnostic_log = jobdir.join("browser-diagnostic.log");
     let stderr = File::create(&diagnostic_log)?;
     let mut socket = command(cwd, data, scratch.path(), &args, scope)?;
-    socket.stderr(stderr.try_clone()?);
-    let mut summary = match execute(
+    socket.stderr(stderr);
+    let summary = match execute(
         &mut socket,
         None,
         true,
@@ -652,49 +671,44 @@ fn browser_diagnosis(
             crate::supervisor::log_tail(&diagnostic_log, 500)?.trim()
         ),
     };
-    let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-    if !Path::new(chrome).is_file() {
-        summary.push_str(". Installed Chrome is unavailable.");
-        return Ok(Some(summary));
-    }
-    let args = [
-        chrome.to_owned(),
-        "--headless".into(),
-        "--no-first-run".into(),
-        "--disable-background-networking".into(),
-        format!(
-            "--user-data-dir={}",
-            scratch.path().join("profile").display()
-        ),
-        "--dump-dom".into(),
-        "data:text/html,<title>pantheon-probe</title>".into(),
-    ];
-    let mut browser = command(cwd, data, scratch.path(), &args, scope)?;
-    browser.stderr(stderr);
-    let result = execute(
-        &mut browser,
-        None,
-        true,
-        Instant::now() + Duration::from_secs(12),
-    );
-    let output = crate::supervisor::log_tail(&diagnostic_log, 32_768)?;
-    let rendered =
-        result.is_ok_and(|v| String::from_utf8_lossy(&v).contains("<title>pantheon-probe</title>"));
-    summary.push_str(chrome_probe_result(rendered, &output));
     Ok(Some(summary))
 }
 
 #[cfg(any(test, target_os = "macos"))]
-fn chrome_probe_result(rendered: bool, stderr: &str) -> &'static str {
-    if rendered {
-        ". Installed Chrome rendered a local page with its native sandbox."
-    } else if stderr.contains("sandbox initialization failed: Operation not permitted")
-        || stderr.contains("Failed to initialize sandbox")
+fn browser_startup_failure(log: &str) -> Option<&'static str> {
+    if log.contains("sandbox initialization failed: operation not permitted")
+        || log.contains("failed to initialize sandbox")
     {
-        ". Installed Chrome could not initialize its native sandbox inside macOS Seatbelt. Use a compatible runner for checks that require the browser sandbox."
-    } else {
-        ". Installed Chrome did not render a local page with its native sandbox. See browser-diagnostic.log in this turn."
+        return Some(
+            "The browser reported a sandbox initialization failure. Use a compatible isolated runner for the same check.",
+        );
     }
+    if log.lines().any(|line| {
+        (line.contains("com.apple.windowserver.active")
+            || line.contains("com.apple.coreservices.launchservicesd"))
+            && ["deny", "denied", "not permitted", "sandbox restriction"]
+                .iter()
+                .any(|word| line.contains(word))
+    }) {
+        return Some(
+            "macOS denied access to a desktop service used by the browser. Move this check to a compatible isolated runner before retrying.",
+        );
+    }
+    if log.contains("registerapplication")
+        || log.lines().any(|line| {
+            ["chrome", "chromium", "browser"]
+                .iter()
+                .any(|word| line.contains(word))
+                && ["sigabrt", "abort trap", "signal=6"]
+                    .iter()
+                    .any(|word| line.contains(word))
+        })
+    {
+        return Some(
+            "The check reports a browser abort. Inspect the original error and use a compatible isolated runner before retrying.",
+        );
+    }
+    None
 }
 
 pub fn supervise(jobdir: &Path, job: &Value, log: &mut File) -> Result<()> {
@@ -869,11 +883,60 @@ pub(crate) fn summarize(value: &Value, report: &Value) -> Result<(String, String
 mod tests {
     use super::*;
     #[test]
-    fn browser_diagnostics_distinguish_a_rendered_page_from_sandbox_and_launch_failures() {
-        let sandbox = "renderer: sandbox initialization failed: Operation not permitted";
-        assert!(chrome_probe_result(false, sandbox).contains("macOS Seatbelt"));
-        assert!(chrome_probe_result(true, sandbox).contains("rendered a local page"));
-        assert!(chrome_probe_result(false, "profile in use").contains("browser-diagnostic.log"));
+    fn browser_diagnostics_preserve_the_evidence_from_the_failed_check() {
+        assert!(
+            browser_startup_failure(
+                "renderer: sandbox initialization failed: operation not permitted"
+            )
+            .unwrap()
+            .contains("sandbox initialization")
+        );
+        assert!(
+            browser_startup_failure("deny(1) mach-lookup com.apple.windowserver.active")
+                .unwrap()
+                .contains("desktop service")
+        );
+        assert!(
+            browser_startup_failure("chrome exited with sigabrt")
+                .unwrap()
+                .contains("abort")
+        );
+        assert!(
+            browser_startup_failure("chrome: assertion failed: expected a rendered button")
+                .is_none()
+        );
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_browser_abort_is_diagnosed_from_the_log_alone() -> Result<()> {
+        let turn = tempfile::tempdir()?;
+        let missing_checkout = turn.path().join("unavailable");
+        for (error, expected) in [
+            ("Google Chrome exited with SIGABRT", Some("abort")),
+            (
+                "Chrome deny(1) mach-lookup com.apple.coreservices.launchservicesd",
+                Some("desktop service"),
+            ),
+            ("Chrome: assertion failed: expected a button", None),
+            (
+                "[check] browser fixture\nExpected Chrome SIGABRT observed\n[check] unit tests\nassertion failed",
+                None,
+            ),
+        ] {
+            fs::write(turn.path().join("events.log"), error)?;
+            let note = browser_diagnosis(
+                turn.path(),
+                &missing_checkout,
+                &missing_checkout,
+                &Value::Null,
+            )?;
+            assert_eq!(note.is_some(), expected.is_some());
+            if let Some(expected) = expected {
+                assert!(note.unwrap().contains(expected));
+            }
+            assert!(!turn.path().join("browser-diagnostic.log").exists());
+        }
+        Ok(())
     }
     #[test]
     fn receipt_handles_closed_writer_and_enforces_one_deadline() -> Result<()> {
