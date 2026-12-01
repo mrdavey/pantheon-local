@@ -84,17 +84,15 @@ function useLiveReply(api, runId, turnId, open) {
   return turnId && preview?.turnId === turnId ? preview.text : "";
 }
 
-export function Conversation({ run, act, busy, api, chatRequest, expanded, replyId, compactDock, onExpand, onDock, openMilestone, onOpenActivity }) {
+export function Conversation({ run, act, busy, api, chatRequest, expanded, replyId, onExpand, onDock, openMilestone, onOpenActivity }) {
   const coordinator = run.input.coordinator;
   const profile = run.profiles?.[coordinator];
   const { model, effort } = runModel(profile);
   const agent = profileLabel(coordinator, profile);
   const coordinatorDetails = <span className="composer-profile"><strong>{agent}</strong> · {model} · {effort}</span>;
   const panelId = useId();
-  const [dockOpen, setDockOpen] = useState(true);
-  const [compactDockOpen, setCompactDockOpen] = useState(false);
-  const open = expanded || (compactDock ? compactDockOpen : dockOpen);
-  const setOpen = compactDock ? setCompactDockOpen : setDockOpen;
+  const [dockOpen, setOpen] = useState(false);
+  const open = expanded || dockOpen;
   const [files,setFiles] = useState([]);
   const [fileError,setFileError] = useState("");
   const activated = useRef(false);

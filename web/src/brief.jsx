@@ -155,7 +155,7 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, api,
         <div className="composer-tools">
           <AttachmentButton add={addFiles} busy={formBusy} />
           <Button variant="outline" type="button" className="text-button" disabled={formBusy || !prompt.trim() || !advisorName}
-            onClick={() => runBriefTask(async () => setSuggestion(await api("/advice", { profile: advisorName, prompt, attachments: await encodeAttachments(files) })), "Improving brief…")}>Improve brief</Button>
+            onClick={() => runBriefTask(async () => setSuggestion(await api("/advice", { profile: advisorName, path, prompt, attachments: await encodeAttachments(files) })), "Improving brief…")}>Improve brief</Button>
           <Button variant="default" className="primary start-run" aria-label="Start run" type="submit" disabled={!ready}>Start run <span aria-hidden="true">↑</span></Button>
         </div>
       </Card>

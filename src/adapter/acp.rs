@@ -20,10 +20,22 @@ impl<F: Fn(Value)> Client<'_, F> {
         Ok(())
     }
     fn set_choice(&mut self, setting: &Value, choice: &str) -> Result<Value> {
-        self.call(
+        let reply = self.call(
             "session/set_config_option",
             json!({"sessionId":self.session, "configId":setting["id"], "type":"select", "value":choice}),
-        )
+        )?;
+        if let Some(actual) = reply["configOptions"]
+            .as_array()
+            .and_then(|options| options.iter().find(|item| item["id"] == setting["id"]))
+            .and_then(|option| option["currentValue"].as_str())
+        {
+            ensure!(
+                actual == choice,
+                "ACP reported {actual} after selecting {choice} for {}",
+                field(setting, "id")
+            );
+        }
+        Ok(reply)
     }
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         let prompting = method == "session/prompt";
@@ -175,16 +187,7 @@ fn enable_worker_edits<F: Fn(Value)>(
         });
         if let Some(value) = choice {
             if setting["currentValue"] != value {
-                let reply = client.set_choice(setting, value)?;
-                if let Some(actual) = reply["configOptions"]
-                    .as_array()
-                    .and_then(|opts| opts.iter().find(|o| o["id"] == setting["id"]))
-                {
-                    ensure!(
-                        actual["currentValue"] == value,
-                        "ACP did not enable workspace edits"
-                    );
-                }
+                client.set_choice(setting, value)?;
             }
             return Ok(());
         }

@@ -363,7 +363,17 @@ pub fn catalog(profile: &Value, state: &Path) -> anyhow::Result<Vec<String>> {
         }
         _ => return Ok(vec![]),
     }
-    Ok(ids.into_iter().collect())
+    let mut ids: Vec<_> = ids.into_iter().collect();
+    // Catalogs expose IDs without consistent release dates. Rank their version
+    // components numerically and retain alphabetical order for equal versions.
+    ids.sort_by_cached_key(|id| {
+        let version: Vec<u64> = id
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|part| part.parse().ok())
+            .collect();
+        std::cmp::Reverse(version)
+    });
+    Ok(ids)
 }
 
 /// Check what the selected harness can establish without a paid inference turn.

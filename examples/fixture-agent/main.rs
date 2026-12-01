@@ -103,7 +103,8 @@ fn preview() -> Result<()> {
 }
 fn wait_for_chat_gate() -> Result<()> {
     let gate = env::var("SWARM_TEST_CHAT_GATE")?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    // Browser checks inspect several views before releasing the streamed turn.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     while !Path::new(&gate).is_file() {
         ensure!(
             std::time::Instant::now() < deadline,
@@ -168,8 +169,11 @@ fn main() -> Result<()> {
             let result = match request["method"].as_str() {
                 Some("initialize") => json!({"agentCapabilities":{}}),
                 Some("session/new") => json!({"sessionId":"probe","configOptions":[
-                    {"id":"model","category":"model","type":"select","currentValue":"fixture-fast","options":[{"value":"fixture-fast"},{"value":"local/model-two"},{"value":"other/fast"},{"value":"local-model-two"}]},
+                    {"id":"model","category":"model","type":"select","currentValue":"fixture-fast","options":[{"value":"fixture-fast"},{"value":"local/model-two"},{"value":"other/fast"},{"value":"local-model-two"},{"value":"fixture-5.9"},{"value":"fixture-4"},{"value":"fixture-5.10"}]},
                     {"id":"effort","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low"},{"value":"high"}]}]}),
+                Some("session/set_config_option") if request["params"]["value"] == "fixture-4" => {
+                    json!({"configOptions":[{"id":"model","currentValue":"fixture-fast"}]})
+                }
                 Some("session/set_config_option") => json!({}),
                 _ => anyhow::bail!("unexpected model probe request"),
             };
@@ -239,6 +243,13 @@ fn main() -> Result<()> {
         None => json!({}),
     };
     if role == "advisor" {
+        if prompt.contains("Report the fixture project instructions") {
+            println!(
+                "{}",
+                json!({"result":{"text":fs::read_to_string("AGENTS.md")?}})
+            );
+            return Ok(());
+        }
         println!(
             "{}",
             json!({"result":{"text":"Keep quotes private and check that changes survive a restart."}})

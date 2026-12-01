@@ -270,7 +270,7 @@ impl Engine {
         );
         let resumed = native && !session.is_empty();
         let seen = &r["chat_context"];
-        let dir = self.root(r).join("coordinator");
+        let dir = self.coordinator_dir(r)?;
         let milestones = a(&r["tasks"])
             .iter()
             .map(|t| json!({"id":t["id"],"goal":t["goal"],"worker":t["worker"],"state":t["state"],"finding":t["finding"],"commit":t["commit"],"depends":t["depends"],"route":t["route"]}))
@@ -737,7 +737,9 @@ impl Engine {
                     }
                 }
                 "coordinator" => {
-                    if r["input"]["coordinator"] == text {
+                    if r["input"]["coordinator"] == text
+                        || r["input"]["coordinator_profile"] == text
+                    {
                         return Ok(r);
                     }
                     ensure!(!r["profiles"][text].is_null(), "profile unavailable");
@@ -750,7 +752,13 @@ impl Engine {
                     ] {
                         r[key] = json!("")
                     }
-                    r["input"]["coordinator"] = json!(text);
+                    let base = r["profiles"][text]["coordinator_profile"]
+                        .as_str()
+                        .unwrap_or(text)
+                        .to_owned();
+                    let member = pool::coordinator_member(&mut r["profiles"], text, &base)?;
+                    r["input"]["coordinator"] = json!(member);
+                    r["input"]["coordinator_profile"] = json!(base);
                     if let Some(ms) = r["conversation"].as_array_mut() {
                         for m in ms {
                             if m["state"] == "running" {
@@ -1151,7 +1159,8 @@ mod chat_tests {
             "profiles":{"lead":{"kind":kind}},"tasks":[{"id":"import","state":"committed","goal":"Read the CSV"}],
             "candidates":[{"id":"original","state":"passed","commit":"abc"}],
             "conversation":[{"id":"prior","role":"coordinator","text":"The catalog is ready."}]});
-        fs::create_dir_all(engine.root(&run))?;
+        run["repo"] = json!({"Subdir":"apps/catalog"});
+        fs::create_dir_all(engine.integration(&run))?;
         engine.save(&mut run, "seed")?;
         Ok((dir, engine))
     }
@@ -1165,6 +1174,12 @@ mod chat_tests {
         assert_eq!(turn["state"], "running");
         let job = engine.jobdir(&run, s(turn, "id"));
         let spec = read(job.join("job.json"))?;
+        assert_eq!(
+            Path::new(s(&spec["request"], "dir")),
+            Path::new(&engine.integration(&run))
+                .join("apps/catalog")
+                .canonicalize()?
+        );
         Ok((job, spec["request"].clone()))
     }
 

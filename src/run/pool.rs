@@ -140,6 +140,29 @@ pub(super) fn record_corrections(run: &mut Value, title: &str, notices: &[String
     }
 }
 
+/// Keep the role distinct even when a worker uses the same configured profile.
+pub(super) fn coordinator_member(profiles: &mut Value, source: &str, base: &str) -> Result<String> {
+    let source_profile = profiles
+        .get(source)
+        .context("unknown coordinator profile")?;
+    if source_profile["coordinator_profile"] == base {
+        return Ok(source.into());
+    }
+    let stem = base.strip_suffix("-coordinator").unwrap_or(base);
+    let mut name = format!("{stem}-coordinator");
+    for n in 2.. {
+        match profiles.get(&name) {
+            Some(existing) if existing["coordinator_profile"] == base => return Ok(name),
+            None => break,
+            _ => name = format!("{stem}-{n}-coordinator"),
+        }
+    }
+    let mut member = source_profile.clone();
+    member["coordinator_profile"] = json!(base);
+    profiles[&name] = member;
+    Ok(name)
+}
+
 /// Expand per-run slots into the same named profiles used by every dispatch path.
 pub(super) fn configure(input: &mut Value, profiles: &mut Value) -> Result<()> {
     ensure!(
@@ -151,17 +174,10 @@ pub(super) fn configure(input: &mut Value, profiles: &mut Value) -> Result<()> {
             input["workers"].is_null(),
             "choose either workers or a worker pool"
         );
-        let defaults = profiles.clone();
-        if input["coordinator_settings"].is_object() {
-            let coord = profiles
-                .get_mut(s(input, "coordinator"))
-                .context("unknown coordinator profile")?;
-            apply_settings(coord, &input["coordinator_settings"])?;
-        }
         let mut ids = Vec::new();
         for slot in slots {
             let base = s(slot, "profile");
-            let mut profile = defaults
+            let mut profile = profiles
                 .get(base)
                 .context("unknown worker profile")?
                 .clone();
@@ -177,17 +193,6 @@ pub(super) fn configure(input: &mut Value, profiles: &mut Value) -> Result<()> {
             profiles[&id] = profile;
             ids.push(id);
         }
-        let coordinator = s(input, "coordinator").to_owned();
-        if let Some(profile) = profiles
-            .get(&coordinator)
-            .filter(|p| p["kind"] != "custom")
-            .cloned()
-        {
-            let name = member_name(&coordinator, profiles);
-            profiles[&name] = profile;
-            input["coordinator_profile"] = json!(coordinator);
-            input["coordinator"] = json!(name);
-        }
         input["min_workers"] = json!(ids.len());
         input["workers"] = json!(ids);
     }
@@ -201,12 +206,37 @@ pub(super) fn configure(input: &mut Value, profiles: &mut Value) -> Result<()> {
             "add enough worker agents to meet the minimum"
         );
     }
+    let source = s(input, "coordinator");
+    let base = input["coordinator_profile"]
+        .as_str()
+        .unwrap_or(source)
+        .to_owned();
+    let member = coordinator_member(profiles, source, &base)?;
+    if input["coordinator_settings"].is_object() {
+        apply_settings(&mut profiles[&member], &input["coordinator_settings"])?;
+    }
+    input["coordinator_profile"] = json!(base);
+    input["coordinator"] = json!(member);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coordinator_alias_preserves_colliding_profile_and_survives_verification() -> Result<()> {
+        let mut profiles = json!({"codex":{"kind":"codex","model":"lead"},"codex-coordinator":{"kind":"codex","model":"worker"}});
+        let mut input = json!({"coordinator":"codex","workers":["codex-coordinator"]});
+        configure(&mut input, &mut profiles)?;
+        assert_eq!(input["coordinator"], "codex-2-coordinator");
+        assert_eq!(profiles["codex-coordinator"]["model"], "worker");
+        let saved = profiles.clone();
+        configure(&mut input, &mut profiles)?;
+        assert_eq!(input["coordinator"], "codex-2-coordinator");
+        assert_eq!(saved, profiles);
+        Ok(())
+    }
 
     #[test]
     fn repeated_workers_keep_distinct_settings_and_coordinator_identity() -> Result<()> {
@@ -226,7 +256,8 @@ mod tests {
         }));
         assert_eq!(input["min_workers"], 4);
         let coordinator = s(&input, "coordinator");
-        assert!(coordinator.starts_with("codex-") && !ids.contains(&coordinator.to_owned()));
+        assert_eq!(coordinator, "codex-coordinator");
+        assert_eq!(profiles["codex"]["model"], "original");
         assert_eq!(profiles[coordinator]["model"], "coordinator-only");
         assert_eq!(profiles[&ids[0]]["effort"], "high");
         assert_eq!(profiles[&ids[1]]["model"], "beta");

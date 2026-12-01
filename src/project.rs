@@ -233,6 +233,27 @@ pub fn subdir(base: &Path, relative: &str) -> Result<PathBuf> {
     Ok(folder)
 }
 
+/// Git omits empty folders. Recreate a selected folder inside the private
+/// checkout without following a symlink introduced on a different base.
+pub fn checkout_subdir(base: &Path, relative: &str) -> Result<PathBuf> {
+    let mut dir = base
+        .canonicalize()
+        .context("project checkout is unavailable")?;
+    for component in Path::new(relative).components() {
+        match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => dir.push(name),
+            _ => bail!("invalid project subdirectory"),
+        }
+        match fs::symlink_metadata(&dir) {
+            Ok(entry) => ensure!(entry.is_dir(), "invalid project folder {}", dir.display()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&dir)?,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(dir)
+}
+
 pub fn within_scope(path: &str, scopes: &[String]) -> bool {
     let clean = |s: &str| -> PathBuf {
         Path::new(s)

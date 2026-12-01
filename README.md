@@ -48,9 +48,13 @@ Describe the change and choose the Git project that should receive it.
 
 ### 2. Configure the worker pool
 
-Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’s harness, model, and thinking effort. In this example, the two Codex workers use different models. Select **Settings** beside a worker to change just that agent. Choose **Done**, then **Start run**. Native agents get run-specific names such as `codex-scout`. Before planning, Pantheon checks the team and reports any model or effort corrections in coordinator chat.
+Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’s harness, model, and thinking effort. In this example, the two Codex workers use different models. Select **Settings** beside a worker to change just that agent. Choose **Done**, then **Start run**. The coordinator uses its profile name with a coordinator suffix, such as `codex-coordinator`. Native workers get names such as `codex-scout`. Before planning, Pantheon checks the team and reports any model or effort corrections in coordinator chat.
 
 ![Team dialog with Hermes coordinating two Codex workers, each with its own model, thinking effort, and Settings button](docs/screenshots/worker-pool.png)
+
+Runs open on **Dashboard**. See active milestones, settled tokens, elapsed time and recent messages. Select a card to open its tab.
+
+![Quote-export dashboard showing milestone progress, settled tokens, elapsed time, working agents, and recent activity](docs/screenshots/run-dashboard.png)
 
 ### 3. Talk to the coordinator during a run
 
@@ -86,7 +90,7 @@ In this **Experiment**, the candidate with the most relevant hits exceeds the 5 
 
 ## What runs where
 
-Use the working folder link in **Run settings → Workspace** to open the selected project directory. Once a build passes, **Implementations** becomes the first run tab. The latest landed build appears first with a **Landed** badge. **Start new run** opens a blank brief for its folder and branch. **Find and fix bugs** starts a correctness run with the original swarm. Select **View details** to browse that build’s committed files, or **View final milestone** for its assignment. **Milestones** offers table, map, and Kanban views. Select a row to open its details, follow a dependency to its milestone, or sort by completion time. Use **Add task** or **Coordinator chat** to propose more work. **Agents** lists the run’s coordinator, workers and reported subagents. Open one to inspect live or saved output and raw logs. **Activity Log** lets you search across turns. **Metrics** shows the number of agents currently working, elapsed time, tokens and estimated costs by agent and model. Each agent uses its own tools, permissions and provider account. Hosted providers receive the context their CLIs send. Use trusted projects and scripts. [Architecture and adapter contract](docs/architecture.md)
+Use the working folder link in **Run settings → Workspace** to open the selected project directory. Once a build passes, the dashboard links to **Implementations**. The latest landed build appears first with a **Landed** badge. **Start new run** opens a blank brief for its folder and branch. **Find and fix bugs** starts a correctness run with the original swarm. Select **View details** to browse that build’s committed files, or **View final milestone** for its assignment. **Milestones** offers table, map, and Kanban views. Select a row to open its details, follow a dependency to its milestone, or sort by completion time. Use **Add task** or **Coordinator chat** to propose more work. **Agents** lists the run’s coordinator, workers and reported subagents. Open one to inspect live or saved output and raw logs. **Activity Log** lets you search across turns. **Metrics** shows the number of agents currently working, elapsed time, tokens and estimated costs by agent and model. Each agent uses its own tools, permissions and provider account. Hosted providers receive the context their CLIs send. Use trusted projects and scripts. [Architecture and adapter contract](docs/architecture.md)
 
 ## Contribute
 

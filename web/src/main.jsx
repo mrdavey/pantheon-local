@@ -10,9 +10,10 @@ import {
 } from "./status.jsx";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
 import { WorkbenchHeader, RunFooter } from "./workbench-shell";
-import { PackageCheck, ListTree, Activity, ChartNoAxesCombined, FlaskConical, MessageSquare, MessagesSquare, Users, Play, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { LayoutDashboard, PackageCheck, ListTree, Activity, ChartNoAxesCombined, FlaskConical, MessageSquare, MessagesSquare, Users, Play, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { changeRoute, useRoute, destination } from "./navigation";
 import { RunsIndex } from "./runs-index";
+import { RunDashboard } from "./run-dashboard";
 import { ActivityLog } from "./activity-log";
 import { RunAgents } from "./run-agents";
 import { Milestones } from "./milestones";
@@ -185,20 +186,14 @@ function successful(run) {
   const ordered = new Set([...(run.landed_implementation_ids || []), ...(run.implementation_ids || [])]);
   return Array.from(ordered, id => byId.get(id)).filter(Boolean);
 }
-function defaultTab(run) {
-  if (run.implementation_ids?.length) return "implementations";
-  return run.selection && (run.input.compare || ["auto", "deploy"].includes(run.input.delivery)) ? "experiment" : "milestones";
-}
-
 function RunView({ projectIssues, run, send, perform, busy, openRun, openInbox, settings, route, verifyImplementation, connected }) {
-  const tabs = {milestones:"work",agents:"agents",chat:"chat",messages:"messages",activity:"activity",metrics:"metrics",experiment:"experiment"};
+  const tabs = {dashboard:"dashboard",milestones:"work",agents:"agents",chat:"chat",messages:"messages",activity:"activity",metrics:"metrics",experiment:"experiment"};
   const implementations = successful(run);
   if (implementations.length) tabs.implementations = "implementations";
-  const fallback = tabs[defaultTab(run)];
   useEffect(() => {
-    if (!Object.hasOwn(tabs, route.tab)) changeRoute({tab: defaultTab(run)}, {replace:true});
+    if (!Object.hasOwn(tabs, route.tab)) changeRoute({tab: "dashboard"}, {replace:true});
   }, [run.id, route.tab, implementations.length]);
-  const view = Object.hasOwn(tabs, route.tab) ? tabs[route.tab] : fallback;
+  const view = Object.hasOwn(tabs, route.tab) ? tabs[route.tab] : "dashboard";
   const setTab = (next, extra = {}, options) => changeRoute({...destination(run.id), tab: next === "work" ? "milestones" : next, ...extra}, {reset:true, ...options});
   const [experimentOpened, setExperimentOpened] = useState(view === "experiment");
   const lastView = useRef(null);
@@ -237,6 +232,7 @@ function RunView({ projectIssues, run, send, perform, busy, openRun, openInbox, 
     </div>}
     <div className="run-body">
     <nav className="run-tabs" aria-label="Run views">
+      <Button variant="outline" aria-pressed={view === "dashboard"} onClick={() => setTab("dashboard")}><LayoutDashboard/>Dashboard</Button>
       {implementations.length > 0 && <Button variant="outline" aria-pressed={view === "implementations"} onClick={() => setTab("implementations")}><PackageCheck/>Implementations</Button>}
       <Button variant="outline" aria-pressed={view === "work"} onClick={() => setTab("work")}><ListTree/>Milestones</Button>
       <Button variant="outline" aria-pressed={view === "agents"} onClick={() => setTab("agents")}><Users/>Agents</Button>
@@ -246,7 +242,7 @@ function RunView({ projectIssues, run, send, perform, busy, openRun, openInbox, 
       <Button variant="outline" aria-pressed={view === "metrics"} onClick={() => setTab("metrics")}><ChartNoAxesCombined/>Metrics</Button>
       <Button variant="outline" aria-pressed={view === "experiment"} onClick={showExperiment}><FlaskConical/>Experiment</Button>
     </nav>
-    <Conversation {...{ run, act, busy, api, chatRequest, openMilestone }} onOpenActivity={openActivity} expanded={view === "chat"} replyId={route.reply} compactDock={view === "agents" || view === "messages"} onExpand={expandChat} onDock={() => lastView.current ? changeRoute(lastView.current, {reset:true}) : setTab("work")} />
+    <Conversation {...{ run, act, busy, api, chatRequest, openMilestone }} onOpenActivity={openActivity} expanded={view === "chat"} replyId={route.reply} onExpand={expandChat} onDock={() => lastView.current ? changeRoute(lastView.current, {reset:true}) : setTab("dashboard")} />
     <div hidden={view !== "work"}>
     {run.detail && !landed && <div className="notice" role="status"><Markdown>{run.detail}</Markdown></div>}
     {run.question && run.state === "question" && <Question key={run.question} text={run.question} busy={busy} onAnswer={(text) => act({ kind: "answer", text })} />}
@@ -256,6 +252,7 @@ function RunView({ projectIssues, run, send, perform, busy, openRun, openInbox, 
       {implementations.map(candidate => <Candidate key={candidate.id} name={implementationLabel(candidate)} landed={run.landed_implementation_ids?.includes(candidate.id)}
         {...{route,candidate,run,act,busy,explain,openMilestone,verifyImplementation}} />)}
     </section>}
+    {view === "dashboard" && <RunDashboard key={run.id} {...{run, api, implementations}} navigate={tab => tab === "chat" ? expandChat() : setTab(tab)} />}
     {view === "metrics" && <Metrics key={run.id} run={run} api={api} />}
     {view === "agents" && <RunAgents key={run.id} {...{run, route, api, openMilestone, openMessages}} />}
     {view === "messages" && <Suspense fallback={<Loading>Loading messages…</Loading>}><AgentMessages {...{run, route, api, connected}} /></Suspense>}
@@ -346,9 +343,8 @@ function App() {
     if (next === selection) return;
     focusPage.current = true;
     setError("");
-    const target = runs.find(run => run.id === next);
-    const tab = target ? defaultTab(target) : undefined;
-    changeRoute({...destination(next), tab}, {reset:true});
+    const target = destination(next);
+    changeRoute({...target, tab: target.page === "run" ? "dashboard" : null}, {reset:true});
   };
   useEffect(() => {
     if (!focusPage.current) return;

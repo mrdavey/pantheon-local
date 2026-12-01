@@ -317,6 +317,9 @@ impl Engine {
             .to_string_lossy()
             .into_owned()
     }
+    fn coordinator_dir(&self, run: &Value) -> Result<PathBuf> {
+        project::checkout_subdir(Path::new(&self.integration(run)), s(&run["repo"], "Subdir"))
+    }
     fn jobdir(&self, r: &Value, id: &str) -> PathBuf {
         self.root(r).join("turns").join(id)
     }
@@ -437,6 +440,7 @@ impl Engine {
         });
         for key in [
             "coordinator",
+            "coordinator_profile",
             "workers",
             "min_workers",
             "routing",
@@ -495,8 +499,9 @@ impl Engine {
                 let settings = if let Some(existing) = checked.get(&key) {
                     existing
                 } else {
-                    let result = adapter::models::qualify(profile, &self.dir)
-                        .with_context(|| format!("Check model settings for {name}"))?;
+                    let result = adapter::models::qualify(profile, &self.dir).map_err(|error| {
+                        anyhow::anyhow!("Check model settings for {name}: {error:#}")
+                    })?;
                     checked.entry(key).or_insert(result)
                 };
                 for field in ["model", "effort"] {
@@ -596,7 +601,6 @@ impl Engine {
         let integ = self.integration(&r);
         project::clone_repo(&repo.root, &integ, &repo.head, "swarm-integration")?;
         project::apply_commit_policy(&repo.root, &integ)?;
-        fs::create_dir_all(self.root(&r).join("coordinator"))?;
         if !matches!(mode, "" | "manual") {
             let cat = routing::read(
                 &self.dir.join("benchmark-cache.json"),

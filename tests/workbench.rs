@@ -156,6 +156,15 @@ fn requires_link(h: &Harness) -> Result<()> {
     h.b.goto(&h.proxy.url)?;
     h.b.role("alert", "")
         .contains("Open the workbench link in Terminal")?;
+    ensure!(
+        h.b.eval(
+            r#"const link = document.querySelector('link[rel="icon"]');
+        return fetch(link.href).then(async response => response.ok &&
+          response.headers.get('content-type') === 'image/svg+xml' &&
+          (await response.text()).includes('<svg'));"#,
+            vec![]
+        )? == true
+    );
     h.goto()?;
     h.b.role("heading", "Agent setup").visible()
 }
@@ -243,6 +252,9 @@ fn desktop_profile_roles(h: &Harness) -> Result<()> {
     h.click("Add agent")?;
     h.b.label("Harness").select("hermes-desktop-work")?;
     let model = h.b.role("combobox", "Model ID");
+    model.focus()?;
+    h.b.role("option", "fixture-5.10").visible()?;
+    ensure!(h.b.eval("return Array.from(document.querySelectorAll('[role=listbox] [role=option]'), e => e.textContent).slice(0,3)",vec![])? == json!(["fixture-5.10","fixture-5.9","fixture-4"]));
     model.fill("/MoDeL-t")?;
     h.b.role("option", "local/model-two").visible()?;
     h.b.role("option", "other/fast").absent()?;
@@ -450,6 +462,10 @@ fn export(h: &Harness) -> Result<()> {
     h.click("Restore original")?;
     h.click("Start run")?;
     b.role("heading", "Quote export").visible()?;
+    ensure!(h.button("Dashboard").attr("aria-pressed")? == "true");
+    ensure!(b.url()?.contains("tab=dashboard"));
+    b.reload()?;
+    b.label("Run dashboard").visible()?;
     let saved = h.svc.get("/runs")?[0].clone();
     ensure!(saved["input"]["attachments"][0]["name"] == "scope.md");
     let job = h
@@ -470,8 +486,8 @@ fn export(h: &Harness) -> Result<()> {
     b.key("\u{e00c}")?;
     h.button("View brief").focused()?;
     h.click("Close dialog")?;
-    b.role("dialog", "Coordinator chat").visible()?;
-    h.click("Coordinator chat")?;
+    b.role("dialog", "Coordinator chat").absent()?;
+    h.click("Milestones")?;
     b.label("Who can view quotes?").fill("private")?;
     h.click("Send answer")?;
     let completed = h.svc.wait_state(&common::run_path(&saved)?, "review")?;
@@ -548,6 +564,7 @@ fn export(h: &Harness) -> Result<()> {
         Ok(v.map(|_| ()))
     })?;
     h.run_button("Quote export").click()?;
+    h.click("Coordinator chat")?;
     b.role("dialog", "Coordinator chat").visible()?;
     b.text("Milestones added").visible()?;
     b.text("Explain the result after reopening.").visible()?;
@@ -897,6 +914,8 @@ fn agent_messages(h: &Harness) -> Result<()> {
     h.proxy.mail(&path, question.clone(), answer.clone());
     h.goto()?;
     h.run_button(goal).click()?;
+    h.b.role("link", "Open Agent messages")
+        .contains("Omit next_cursor on the final page.")?;
     h.proxy.inject(Once::MailFailure);
     h.click("Agent messages")?;
     h.b.role("alert", "").contains("Temporarily unavailable")?;
@@ -1004,6 +1023,7 @@ fn blocked_milestone(h: &Harness) -> Result<()> {
         .visible()?;
     h.click("Expand sidebar")?;
     h.run_button("Recover the fixture milestone").click()?;
+    h.click("Milestones")?;
     h.b.xpath("//button[@data-task='recover-export']").click()?;
     let clock = h.b.xpath("//time[@aria-label='Elapsed time']");
     let initial = clock.attr("datetime")?;
@@ -1049,6 +1069,7 @@ fn blocked_milestone(h: &Harness) -> Result<()> {
     h.run_button("Recover the fixture milestone").click()?;
     h.b.role("heading", "Recover the fixture milestone")
         .visible()?;
+    h.click("Milestones")?;
     h.b.xpath("//button[@data-task='recover-export']").click()?;
     h.b.xpath("//button[normalize-space(.)='Details']")
         .click()?;
@@ -1403,8 +1424,10 @@ fn run_agents(h: &Harness) -> Result<()> {
     if h.mobile {
         h.click("Back to agents")?;
     }
-    roster.xpath(".//button[.//strong[.='first']]").click()?;
-    h.b.role("heading", "first").visible()?;
+    roster
+        .xpath(".//button[.//strong[.='first-coordinator']]")
+        .click()?;
+    h.b.role("heading", "first-coordinator").visible()?;
     log.contains("Page 1")?;
     h.no_overflow()
 }
@@ -1430,6 +1453,7 @@ fn chat_history(h: &Harness) -> Result<()> {
     h.svc.post(&path, &json!({"kind":"chat","text":message}))?;
     h.goto()?;
     h.run_button("Quote export").click()?;
+    h.click("Coordinator chat")?;
     b.role("dialog", "Coordinator chat").visible()?;
     let history = b.role("log", "Coordinator conversation");
     history.contains("The export milestone owns the generated CSV.")?;
@@ -1443,6 +1467,7 @@ fn chat_history(h: &Harness) -> Result<()> {
     h.click("Coordinator chat")?;
     h.click("Agent setup")?;
     h.run_button("Quote export").click()?;
+    h.click("Coordinator chat")?;
     b.role("dialog", "Coordinator chat").visible()?;
     b.label("Message").value("Keep this draft")?;
     h.click("Latest messages ↓")?;
@@ -1471,6 +1496,7 @@ fn chat_history(h: &Harness) -> Result<()> {
     history.contains("Queued")?;
     b.reload()?;
     h.run_button("Quote export").click()?;
+    h.click("Coordinator chat")?;
     history.contains("The live answer")?;
     b.text("Writing…").visible()?;
     h.click("Minimize chat")?;
@@ -1542,6 +1568,7 @@ fn explain_context(h: &Harness) -> Result<()> {
     h.svc.wait_state(&path, "review")?;
     h.goto()?;
     h.run_button("Quote export").click()?;
+    h.click("Coordinator chat")?;
     b.role("dialog", "Coordinator chat").visible()?;
     b.label("Message").fill("An unfinished follow-up")?;
     h.click("Coordinator chat")?;
@@ -1720,6 +1747,70 @@ fn open_reuses_the_listening_service() -> Result<()> {
     check
 }
 
+fn run_dashboard(h: &Harness) -> Result<()> {
+    let run = h.svc.post(
+        "/runs",
+        &json!({"path":h.repo("dashboard")?, "prompt":"Add quote export",
+        "coordinator":"first","workers":["writer"],"delivery":"review"}),
+    )?;
+    let path = common::run_path(&run)?;
+    h.svc.wait_state(&path, "question")?;
+    h.svc
+        .post(&path, &json!({"kind":"answer","text":"private"}))?;
+    let review = h.svc.wait_state(&path, "review")?;
+    h.goto()?;
+    h.proxy.inject(Once::MailFailure);
+    h.run_button("Quote export").click()?;
+    let b = &h.b;
+    let board = b.label("Run dashboard");
+    board.contains("Write the open quotes export.")?;
+    b.role("link", "Open Agent messages")
+        .contains("Temporarily unavailable")?;
+    let url = b.url()?;
+    ensure!(url.contains("tab=dashboard"));
+    b.reload()?;
+    b.role("link", "Open Agent messages")
+        .contains("No agent messages yet.")?;
+    board.contains("first-coordinator")?;
+    board.contains("Settled tokens")?;
+    board.contains("Elapsed")?;
+    board.contains("Agents working")?;
+    b.role("link", "Open Metrics")
+        .contains(&review["tokens"].as_u64().unwrap().to_string())?;
+    h.no_overflow()?;
+    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
+        b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
+            "dashboard-mobile.png"
+        } else {
+            "dashboard-desktop.png"
+        }))?;
+    }
+    for (name, tab) in [
+        ("Metrics", "metrics"),
+        ("Milestones", "milestones"),
+        ("Agents", "agents"),
+        ("Activity Log", "activity"),
+        ("Agent messages", "messages"),
+        ("Coordinator chat", "chat"),
+        ("Experiment", "experiment"),
+        ("Implementations", "implementations"),
+    ] {
+        let link = b.role("link", &format!("Open {name}"));
+        if h.mobile {
+            link.click()?;
+        } else {
+            link.focus()?;
+            b.key("\u{e007}")?;
+        }
+        ensure!(b.url()?.contains(&format!("tab={tab}")));
+        b.eval("history.back()", vec![])?;
+        board.visible()?;
+        ensure!(b.url()? == url);
+    }
+    Ok(())
+}
+scenario!(desktop_run_dashboard, mobile_run_dashboard, run_dashboard);
+
 fn runs_navigation(h: &Harness) -> Result<()> {
     let seed = |repo, prompt| {
         h.svc.post(
@@ -1861,6 +1952,7 @@ fn runs_navigation(h: &Harness) -> Result<()> {
     )?;
     ensure!(
         tabs == json!([
+            "Dashboard",
             "Milestones",
             "Agents",
             "Coordinator chat",
@@ -1993,6 +2085,7 @@ fn assignment_map(h: &Harness) -> Result<()> {
         .context("milestone table width")
     };
     let dock = b.role("dialog", "Coordinator chat");
+    h.click("Coordinator chat")?;
     dock.visible()?;
     let bounds = workspace_bounds()?;
     let width_with_dock = table_width()?;
@@ -2000,11 +2093,7 @@ fn assignment_map(h: &Harness) -> Result<()> {
     dock.absent()?;
     ensure!(bounds == workspace_bounds()?);
     let width_without_dock = table_width()?;
-    if h.mobile {
-        ensure!(width_without_dock == width_with_dock);
-    } else {
-        ensure!(width_without_dock > width_with_dock);
-    }
+    ensure!(width_without_dock == width_with_dock);
     for column in ["Owner", "Status", "Milestone", "Completed"] {
         let head = b.xpath(&format!(
             "//table[@aria-label='Milestones']//th[button[contains(.,'{column}')]]"
@@ -2174,7 +2263,7 @@ fn run_metrics(h: &Harness) -> Result<()> {
     active_agents.contains("1")?;
     b.role("combobox", "Model").select("Fixture Chat")?;
     tokens.contains("2")?;
-    b.role("combobox", "Agent").select("first")?;
+    b.role("combobox", "Agent").select("first-coordinator")?;
     b.role("combobox", "Time range").select("15")?;
     b.role("combobox", "Role").select("plan")?;
     b.text("No usage in this selection.").visible()?;
@@ -2238,9 +2327,10 @@ fn concurrent_agent_count(h: &Harness) -> Result<()> {
     let path = common::run_path(&run)?;
     h.goto()?;
     h.run_button(goal).click()?;
-    h.click("Metrics")?;
     let count = "//dt[.='Agents working']/following-sibling::dd";
     let three = h.b.xpath(&format!("{count}[.='3']"));
+    three.visible()?;
+    h.b.role("link", "Open Metrics").click()?;
     three.visible()?;
     h.b.role("combobox", "Agent").select("writer-two")?;
     three.visible()?;
@@ -2310,8 +2400,8 @@ fn stacked_metrics(h: &Harness) -> Result<()> {
     h.click("Metrics")?;
     b.role("combobox", "Chart view").select("interval")?;
     let chart = b.label("Token usage over time, per interval");
-    let first = chart.xpath(".//*[@data-usage-segment and starts-with(@aria-label,'first · Fixture shared, 20 tokens')]");
-    let alternate = chart.xpath(".//*[@data-usage-segment and starts-with(@aria-label,'first · Fixture alternate, 30 tokens')]");
+    let first = chart.xpath(".//*[@data-usage-segment and starts-with(@aria-label,'first-coordinator · Fixture shared, 20 tokens')]");
+    let alternate = chart.xpath(".//*[@data-usage-segment and starts-with(@aria-label,'first-coordinator · Fixture alternate, 30 tokens')]");
     let worker = chart.xpath(".//*[@data-usage-segment and starts-with(@aria-label,'writer · Fixture shared, 40 tokens')]");
     for bar in [&first, &alternate, &worker] {
         bar.visible()?;
@@ -2322,7 +2412,7 @@ fn stacked_metrics(h: &Harness) -> Result<()> {
     }
     ensure!(first.attr("fill")? != worker.attr("fill")?);
     ensure!(first.attr("y")? != worker.attr("y")? && first.attr("y")? != alternate.attr("y")?);
-    let correction = chart.xpath(".//*[@data-usage-segment and starts-with(@aria-label,'first · Fixture shared, -5 tokens')]");
+    let correction = chart.xpath(".//*[@data-usage-segment and starts-with(@aria-label,'first-coordinator · Fixture shared, -5 tokens')]");
     let increase = chart.xpath(".//*[@data-usage-segment and starts-with(@aria-label,'writer · Fixture shared, 5 tokens')]");
     correction.visible()?;
     ensure!(correction.attr("x")? == increase.attr("x")?);
@@ -2350,15 +2440,15 @@ fn stacked_metrics(h: &Harness) -> Result<()> {
         tip.contains("writer · Fixture shared")?;
         tip.contains("40 tokens")?;
         alternate.tap()?;
-        tip.contains("first · Fixture alternate")?;
+        tip.contains("first-coordinator · Fixture alternate")?;
     } else {
         worker.hover()?;
         tip.contains("writer · Fixture shared")?;
         tip.contains("40 tokens")?;
         alternate.focus()?;
-        tip.contains("first · Fixture alternate")?;
+        tip.contains("first-coordinator · Fixture alternate")?;
         b.key("\u{e014}")?;
-        tip.contains("first · Fixture shared")?;
+        tip.contains("first-coordinator · Fixture shared")?;
         b.key("\u{e00c}")?;
         tip.absent()?;
     }
@@ -2420,8 +2510,9 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     h.svc.wait_state(&path, "landed")?;
     h.goto()?;
     h.run_button("Quote export").click()?;
+    h.click("Coordinator chat")?;
     b.xpath("//div[@class='coordinator-chat']//span[@class='composer-profile']")
-        .contains("first · Harness default · Default effort")?;
+        .contains("first-coordinator · Harness default · Default effort")?;
     ensure!(
         b.xpath("//div[@class='coordinator-chat']//header[@class='chat-header']")
             .text_content()?
@@ -2441,7 +2532,7 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     b.label("Message").value("Read the attachment")?;
     h.click("Full screen coordinator chat")?;
     b.xpath("//div[@class='conversation-page']//span[@class='composer-profile']")
-        .contains("first · Harness default · Default effort")?;
+        .contains("first-coordinator · Harness default · Default effort")?;
     b.role("region", "Coordinator chat").visible()?;
     b.xpath("//header[@class='chat-header']").absent()?;
     h.button("Return to dock").absent()?;
@@ -2585,7 +2676,6 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     b.xpath("//button[@aria-expanded='false' and normalize-space(.)='Details']")
         .visible()?;
     h.click("Close dialog")?;
-    h.click("Coordinator chat")?;
     let current = h.svc.wait_state(&path, "review")?;
     ensure!(current["round"] == 2 && current["tasks"][1]["round"] == 2);
     h.click("Table")?;
@@ -2605,33 +2695,21 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     h.click("Activity Log")?;
     b.label("Search activity").fill("timing")?;
     b.label("Run activity").contains("Record export timing.")?;
-    b.label("Activity agent").select("first")?;
+    b.label("Activity agent").select("first-coordinator")?;
     b.label("Run activity").contains("Add a timing milestone")?;
     let filtered = b.url()?;
     b.reload()?;
     h.button("Remove search filter timing").visible()?;
-    h.click("Remove agent filter first")?;
+    h.click("Remove agent filter first-coordinator")?;
     b.label("Activity agent").value("")?;
     b.label("Search activity").value("timing")?;
     b.eval("history.back()", vec![])?;
-    h.button("Remove agent filter first").visible()?;
+    h.button("Remove agent filter first-coordinator")
+        .visible()?;
     ensure!(b.url()? == filtered);
     b.label("Search activity").fill("nonexistent search")?;
     b.text("No matching activity.").visible()?;
     h.click("Milestones")?;
-    if !h.mobile {
-        b.role("dialog", "Coordinator chat").visible()?;
-        ensure!(
-            b.eval(
-                r#"const button = document.querySelector('.add-task');
-                   button.scrollIntoView({block:'nearest'});
-                   const {x, y, width, height} = button.getBoundingClientRect();
-                   return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));"#,
-                vec![],
-            )? == true,
-            "The open chat dock must leave Add task clickable"
-        );
-    }
     h.click("Add task")?;
     b.label("What do you want to add?")
         .fill("Try a proposal that fails")?;

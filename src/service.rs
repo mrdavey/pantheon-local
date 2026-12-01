@@ -661,7 +661,12 @@ impl Local {
                     .get(v["profile"].as_str().unwrap_or(""))
                     .context("select an advisor profile")?;
                 Ok(self
-                    .advice(profile, v["prompt"].as_str().unwrap_or(""), files)?
+                    .advice(
+                        profile,
+                        v["prompt"].as_str().unwrap_or(""),
+                        v["path"].as_str(),
+                        files,
+                    )?
                     .into())
             }
             (m, ["runs", id, rest @ ..]) => {
@@ -1018,6 +1023,7 @@ impl Local {
         &self,
         profile: &Value,
         prompt: &str,
+        project: Option<&str>,
         files: Vec<(String, Vec<u8>)>,
     ) -> Result<String> {
         let job = tempfile::Builder::new()
@@ -1025,16 +1031,23 @@ impl Local {
             .tempdir_in(&self.dir)?;
         let work = job.path().join("work");
         fs::create_dir(&work)?;
-        let references = if files.is_empty() {
-            String::new()
+        let saved = crate::attachments::save(&work, files)?;
+        let attachments = crate::attachments::context(&work, &saved)?;
+        let references = if saved.as_array().is_some_and(|files| !files.is_empty()) {
+            format!("\n\nBrief attachments: {attachments}")
         } else {
-            let files = crate::attachments::save(&work, files)?;
-            format!(
-                "\n\nBrief attachments: {}",
-                crate::attachments::context(&work, &files)?
-            )
+            String::new()
         };
-        let spec = json!({"request":{"role":"advisor","dir":work,"profile":profile,"prompt":format!("Suggest a concise editable developer brief. Identify the highest-impact missing decision, if any. Preserve the developer's goal and distinguish assumptions from requirements. Respond in plain text.\n\n{prompt}{references}")}});
+        let cwd = match project.filter(|p| !p.is_empty()) {
+            Some(path) => {
+                let folder = fs::canonicalize(path)
+                    .with_context(|| format!("Cannot open project folder {path}"))?;
+                ensure!(folder.is_dir(), "Choose a project folder.");
+                folder
+            }
+            None => work,
+        };
+        let spec = json!({"request":{"role":"advisor","dir":cwd,"profile":profile,"attachments":attachments,"prompt":format!("Suggest a concise editable developer brief. Start any project investigation in your working directory. Read applicable project instructions and leave project files unchanged. Identify the highest-impact missing decision, if any. Preserve the developer's goal and distinguish assumptions from requirements. Respond in plain text.\n\n{prompt}{references}")}});
         write_local(&job.path().join("job.json"), &spec)?;
         crate::supervisor::spawn_with_state(job.path(), &self.dir)?;
         let start = Instant::now();

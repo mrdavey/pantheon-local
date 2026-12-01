@@ -242,7 +242,8 @@ fn preserves_dirty_index_then_rebuilds_when_branch_moves() -> Result<()> {
     svc.post(&url, &json!({"kind":"coordinator","text":"second"}))?;
     svc.post(&url, &json!({"kind":"answer","text":"private"}))?;
     let ready = svc.wait_state(&url, "review")?;
-    assert_eq!(ready["input"]["coordinator"], "second");
+    assert_eq!(ready["input"]["coordinator"], "second-coordinator");
+    assert_eq!(ready["input"]["coordinator_profile"], "second");
     let candidate = passing(&ready)?;
     let land = json!({"kind":"land","candidate":candidate["id"]});
     assert!(

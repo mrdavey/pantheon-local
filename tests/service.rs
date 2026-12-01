@@ -335,6 +335,24 @@ fn subproject_plan_lists_selected_files_and_inherits_committed_guidance() -> Res
         .join(turn["id"].as_str().unwrap())
         .join("job.json");
     let job: Value = serde_json::from_slice(&fs::read(file)?)?;
+    let checkout = svc
+        .state
+        .join("runs")
+        .join(run["id"].as_str().unwrap())
+        .join("integration")
+        .join("apps/notes[2]")
+        .canonicalize()?;
+    assert_eq!(job["request"]["dir"], checkout.to_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(checkout.join("AGENTS.md"))?,
+        "Notes convention"
+    );
+    let advice = svc.post(
+        "/advice",
+        &serde_json::json!({"profile":"first","path":app,
+        "prompt":"Report the fixture project instructions"}),
+    )?;
+    assert_eq!(advice, "Notes convention");
     let prompt = job["request"]["prompt"].as_str().context("plan prompt")?;
     assert!(prompt.contains("apps/notes[2]/src.txt"));
     assert!(!prompt.contains("apps/notes2.txt"));

@@ -257,11 +257,14 @@ fn args(request: &Value) -> Vec<String> {
                     "--allowedTools",
                     "WebSearch,WebFetch",
                 ]);
-            } else if role == "chat"
-                && let Some(files) = request["attachments"].as_array().filter(|v| !v.is_empty())
-            {
-                args.extend(["--tools", "Read", "--allowedTools", "Read"]);
-                for file in files {
+            } else if role != "worker" {
+                args.extend([
+                    "--tools",
+                    "Read,Glob,Grep",
+                    "--allowedTools",
+                    "Read,Glob,Grep",
+                ]);
+                for file in request["attachments"].as_array().into_iter().flatten() {
                     if let Some(dir) = file["path"]
                         .as_str()
                         .and_then(|p| std::path::Path::new(p).parent())
@@ -270,8 +273,6 @@ fn args(request: &Value) -> Vec<String> {
                         args.extend(["--add-dir", dir]);
                     }
                 }
-            } else if role != "worker" {
-                args.extend(["--tools", ""])
             }
             if role == "advisor" {
                 args.extend(["--model", "haiku", "--effort", "medium"]);

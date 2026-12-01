@@ -65,6 +65,9 @@ fn reads_local_model_defaults_without_pinning_them_or_returning_private_config()
     assert_eq!(
         svc.get("/setup/models?profile=agy")?,
         json!([
+            "fixture-5.10",
+            "fixture-5.9",
+            "fixture-4",
             "fixture-fast",
             "local-model-two",
             "local/model-two",
@@ -78,6 +81,19 @@ fn reads_local_model_defaults_without_pinning_them_or_returning_private_config()
             .contains(&json!("claude-sonnet-test"))
     );
     let project = common::repo(&dir.path().join("project"))?;
+    let mismatch = svc
+        .post(
+            "/runs",
+            &json!({"path":project,"prompt":"Check the selected model","coordinator":"custom",
+        "worker_pool":[{"profile":"agy","model":"fixture-4"}]}),
+        )
+        .unwrap_err();
+    assert!(
+        mismatch
+            .to_string()
+            .contains("ACP reported fixture-fast after selecting fixture-4"),
+        "{mismatch}"
+    );
     let run = svc.post("/runs", &json!({"path":project,"prompt":"Check model preferences","coordinator":"custom",
         "worker_pool":[{"profile":"agy","model":"fixture-fast-high"},{"profile":"agy","model":"missing"},
         {"profile":"codex","model":"stale"}],"delivery":"review"}))?;

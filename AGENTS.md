@@ -21,7 +21,7 @@ After every completed feature integration, create a local Git commit unless the 
 Use a relevant imperative subject and a body explaining what changed, why, validation results, and material limitations. Report the commit hash and subject, or the concrete blocker. This rule does not authorize pushing or deployment.
 Bump the package version in `Cargo.toml` (and sync `Cargo.lock`) according to Semantic Versioning for completed release-worthy changes—patch (`x.y.Z`) for bug fixes and internal hardening, minor (`x.Y.0`) for backward-compatible features or CLI/API additions, and major (`X.0.0`) for breaking changes—and create a matching annotated local Git tag (`vX.Y.Z`) after validation passes unless the user asks to defer versioning or tagging. Pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml` to build and verify the macOS archive and publish it with its checksum. Push commits or tags only when authorized.
 
-Keep workbench destinations in the URL using the shared navigation helper. Restore views on refresh and Back/Forward without repeating run commands. Keep terminal authentication fragments separate from route state.
+Keep workbench destinations in the URL using the shared navigation helper. Restore views on refresh and Back/Forward without repeating run commands. Keep terminal authentication fragments separate from route state. Open runs on Dashboard and keep floating chat clear of the page layout.
 
 Show the shared loading bar and Pantheon icon at the top of the workbench for every loading state. Keep the indicator visible while any operation is pending, including coordinator replies and milestone proposals after a dialog closes or the user switches views. Respect reduced-motion preferences.
 
@@ -35,7 +35,7 @@ Keep the milestone table, map and Kanban board on the same assignment details co
 
 Keep mailbox delivery evidence tied to the receiving turn. Qualify queue recovery with disposable runs and a fake clock. See the [agent mail contract](docs/agent-adapters.md#agent-mail) for adapter receipts and live qualification.
 
-Run-scoped worker settings belong in the run’s profile snapshot. Keep milestone clones isolated from the selected project checkout, and read implementation previews from the candidate commit.
+Run-scoped worker settings and coordinator identities belong in the run’s profile snapshot. Start coordinator project work in the selected subdirectory of the private integration checkout. Keep milestone clones isolated from the selected project checkout, and read implementation previews from the candidate commit.
 
 Start workers when planning completes. Validate and activate coordinator-proposed acceptance checks automatically. Apply suite revisions between evaluations and require passing evidence from the active suite before landing.
 

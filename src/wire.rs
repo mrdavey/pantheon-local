@@ -40,6 +40,7 @@ request!(Model {
 });
 request!(InitialFiles { path: String });
 request!(Advice {
+    path: String,
     attachments: Vec<crate::attachments::Upload>,
     profile: String,
     prompt: String

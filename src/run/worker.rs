@@ -97,6 +97,7 @@ impl Engine {
                 ("prior_ids", prior),
             ],
         );
+        let dir = self.coordinator_dir(r)?;
         let req = json!({"role":"coordinator","profile":r["profiles"][s(inp,"coordinator")],"dir":dir,"prompt":prompt,"session":s(r,"session")});
         self.agent_turn(r, "plan", "", req)
     }
@@ -213,13 +214,7 @@ impl Engine {
             }
         }
         let subdir = s(&r["repo"], "Subdir");
-        if !subdir.is_empty() && subdir != "." {
-            let nested = Path::new(&dir).join(subdir);
-            if fs::symlink_metadata(&nested).is_err() {
-                fs::create_dir_all(&nested)?;
-            }
-        }
-        let cwd = project::subdir(Path::new(&dir), subdir)?;
+        let cwd = project::checkout_subdir(Path::new(&dir), subdir)?;
         let notes = strings(&t["notes"])
             .into_iter()
             .skip(num(&t["delivered"]) as usize)

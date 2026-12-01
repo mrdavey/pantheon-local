@@ -1,0 +1,38 @@
+.run-dashboard {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 1rem;
+  padding: .5rem 0 3rem;
+}
+.run-dashboard .dashboard-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: .75rem;
+  padding: 1.15rem 1.3rem;
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.dashboard-card:hover, .dashboard-card:focus-visible { border-color: var(--input-line); background: var(--wash); }
+.dashboard-card h2 { display: flex; align-items: center; gap: .55rem; margin: 0; font-size: 1rem; }
+.dashboard-card h2 svg { width: 1.1rem; height: 1.1rem; color: var(--clay); }
+.dashboard-card h2 svg:last-child { margin-left: auto; color: var(--muted); }
+.dashboard-card p, .dashboard-card dl, .dashboard-card dd, .dashboard-card ul { margin: 0; }
+.dashboard-card p, .dashboard-card small, .dashboard-card dt, .dashboard-progress { color: var(--muted); }
+.dashboard-card ul { padding: 0; list-style: none; }
+.dashboard-card li { display: flex; align-items: baseline; justify-content: space-between; gap: .55rem; padding: .45rem 0; overflow-wrap: anywhere; }
+.dashboard-card li + li { border-top: 1px solid var(--line); }
+.dashboard-card li:last-child { padding-bottom: 0; }
+.dashboard-card small { display: block; font-size: .79rem; }
+.dashboard-progress strong { font-size: 1.6rem; color: var(--ink); }
+.dashboard-card [data-slot="progress"] { height: .3rem; background: var(--line); }
+.dashboard-card [data-slot="progress-indicator"] { background: var(--clay); }
+.dashboard-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+.dashboard-metrics div:first-child { grid-column: span 2; }
+.dashboard-metrics dt { font-size: .85rem; }
+.dashboard-metrics dd { color: var(--ink); font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.dashboard-metrics div:first-child dd { font-size: clamp(1.75rem, 3vw, 2.4rem); line-height: 1.2; color: var(--clay); }

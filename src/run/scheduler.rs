@@ -516,7 +516,7 @@ impl Engine {
             let cases = self.store.cases(s(r, "project"), 0, false)?;
             let text = experiment::observer_prompt(r, &cases, &self.root(r));
             let id = s(&obs[obs.len().min(30) - 1], "id").to_owned();
-            let req = json!({"profile":r["profiles"][s(&r["input"],"coordinator")],"role":"observer","dir":self.root(r).join("coordinator"),"prompt":text,"session":s(r,"observer_session")});
+            let req = json!({"profile":r["profiles"][s(&r["input"],"coordinator")],"role":"observer","dir":self.coordinator_dir(r)?,"prompt":text,"session":s(r,"observer_session")});
             let revision = r["revision"].clone();
             return match self.agent_turn(r, "observe", &id, req) {
                 Err(e) if r["revision"] == revision => {
@@ -827,7 +827,7 @@ impl Engine {
             s(c, "detail"),
             log
         );
-        let req = json!({"profile":r["profiles"][s(&r["input"],"coordinator")],"role":"coordinator","dir":self.integration(r),"prompt":prompt,"session":s(r,"session")});
+        let req = json!({"profile":r["profiles"][s(&r["input"],"coordinator")],"role":"coordinator","dir":self.coordinator_dir(r)?,"prompt":prompt,"session":s(r,"session")});
         self.agent_turn(r, "repair", "", req)
     }
 }

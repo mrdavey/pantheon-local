@@ -517,16 +517,10 @@ summary:focus-visible {
     border-color: var(--clay);
     border-radius: 6px;
   }
-  .run-body {
-    --chat-dock-width: clamp(15rem, 24vw, 22rem);
-  }
   .coordinator-chat .chat-panel {
-    width: var(--chat-dock-width);
+    width: clamp(15rem, 24vw, 22rem);
     height: min(32rem, 50dvh);
     border-radius: 8px 0 0 0;
-  }
-  .run-body:has(.coordinator-chat .chat-panel) .milestones-panel {
-    padding-right: var(--chat-dock-width);
   }
 }
 .map-world [data-slot="card"].map-node {
@@ -605,11 +599,6 @@ input[data-slot=input]:not([type=checkbox],[type=radio],[type=range]):focus-visi
 @media(max-width:720px) {.activity-log .activity-type {display:table;margin:.25rem 0 0;}}
 
 @media (max-width:720px) {
-  .app:has(.coordinator-chat) {
-    height:calc(100dvh - 3.3rem - env(safe-area-inset-bottom)); min-height:0; overflow:auto;
-    overscroll-behavior:contain;
-  }
-  .app:has(.coordinator-chat) main {padding-bottom: min(19rem,38dvh);}
   .view-selector {gap:.3rem;}
   .view-selector >small {order:1;flex-basis:100%;margin:0;}
   .view-selector button {padding-inline:.55rem;}
@@ -715,9 +704,3 @@ button.board-card {width:100%;text-align:left;align-items:stretch;gap:.45rem;pad
 
 .project-inbox-banner { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.6rem 1rem; }
 .project-inbox-banner > div { display:grid; gap:.2rem; flex:1 1 16rem; min-width:0; overflow-wrap:anywhere; }
-
-@media (min-width: 761px) {
-  .project-inbox-banner + .run-body:has(.coordinator-chat .chat-panel) > .run-tabs {
-    padding-inline-end:var(--chat-dock-width);
-  }
-}
