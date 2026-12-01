@@ -72,6 +72,8 @@ Two workers can write the export and its documentation in parallel. The line fro
 
 ### 5. See where the tokens went
 
+Open **Settled token breakdown** on Dashboard or Metrics for the entire run. Input, output and **Uncategorized** add up to the settled total. Expand the breakdown to see how much input was read from cache, written to cache or counted as other input. Other input includes input with no reported cache activity. Total-only receipts stay uncategorized. Live turns join the breakdown once their usage settles.
+
 In **Metrics**, the steps in the chart show cumulative token use over the run. Filter by agent, model, role, or time range to investigate a jump. If a turn has no price, **Fetch token prices** requests the rates needed to estimate its cost.
 
 ![Metrics showing the token chart for the quote-export run, agent and model filters, and the option to fetch missing prices](docs/screenshots/run-metrics.png)

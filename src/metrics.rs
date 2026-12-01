@@ -252,7 +252,7 @@ impl Recorder {
                     }
                 }
                 if rows.is_empty() {
-                    self.single(
+                    let mut rows = self.single(
                         None,
                         count(
                             usage,
@@ -264,7 +264,19 @@ impl Recorder {
                             ],
                         ),
                         usd(&raw["total_cost_usd"]),
-                    )
+                    );
+                    if let (Some(input), Some(output)) = (
+                        usage["input_tokens"].as_u64(),
+                        usage["output_tokens"].as_u64(),
+                    ) {
+                        rows.get_mut(&self.model)?.breakdown = Some(Breakdown {
+                            input,
+                            output,
+                            cached: usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                            cache_write: usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                        });
+                    }
+                    rows
                 } else {
                     rows
                 }
@@ -585,6 +597,51 @@ pub fn is_agent_turn(turn: &Value) -> bool {
     !matches!(turn["role"].as_str(), Some("eval" | "release"))
 }
 
+// A live reading, a corrected native history or a partial final receipt need
+// not equal what the scheduler actually charged to the run budget.
+fn settled_breakdown(
+    turn: &Value,
+    dir: &Path,
+    sample: Option<&Sample>,
+) -> Result<Option<Breakdown>> {
+    let Some(sample) = sample.filter(|s| {
+        turn["state"] == "received" && s.models.values().any(|r| r.breakdown.is_some())
+    }) else {
+        return Ok(None);
+    };
+    let charged = if let Some(tokens) = turn["settled_tokens"].as_u64() {
+        Some(tokens)
+    } else if let Some(file) = optional(&dir.join("result.json"))? {
+        // Receipts predate the per-turn settlement field.
+        serde_json::from_reader::<_, Value>(file)?["tokens"].as_u64()
+    } else {
+        None
+    };
+    let total = sample
+        .models
+        .values()
+        .try_fold(0u64, |sum, r| sum.checked_add(r.tokens?));
+    if total.is_none() || total != charged {
+        return Ok(None);
+    }
+    let mut known = None;
+    for reading in sample.models.values() {
+        if let Some(b) = &reading.breakdown {
+            let sum = [b.input, b.cached, b.cache_write, b.output]
+                .into_iter()
+                .try_fold(0u64, u64::checked_add);
+            if sum.is_some() && sum == reading.tokens {
+                let out = known.get_or_insert_with(Breakdown::default);
+                out.input += b.input;
+                out.cached += b.cached;
+                out.cache_write += b.cache_write;
+                out.output += b.output;
+            }
+        }
+    }
+    Ok(known)
+}
+
 pub fn report(run: &Value, root: &Path, from: usize) -> Result<Value> {
     filtered_report(run, root, from, None)
 }
@@ -628,10 +685,7 @@ fn filtered_report(run: &Value, root: &Path, from: usize, task: Option<&str>) ->
         // Recover a matching final reading from the original native receipt.
         let needs_native = history.last().is_some_and(|sample| {
             matches!(profile["kind"].as_str(), Some("codex" | "claude"))
-                && sample
-                    .models
-                    .values()
-                    .any(|r| r.usd.is_none() && r.breakdown.is_none())
+                && sample.models.values().any(|r| r.breakdown.is_none())
         });
         if (history.is_empty() || needs_native)
             && let Some(f) = optional(&dir.join("result.json"))?
@@ -665,9 +719,10 @@ fn filtered_report(run: &Value, root: &Path, from: usize, task: Option<&str>) ->
         let started = t["started"]
             .as_i64()
             .or_else(|| modified_millis(&dir, "job.json"));
-        rows.push(json!({"id":t["id"],"agent":agent,"role":t["role"],"model":name,"state":t["state"],"started":started,"samples":history,"harness":profile["kind"]}));
+        let breakdown = settled_breakdown(t, &dir, history.last())?;
+        rows.push(json!({"settled_breakdown":breakdown,"id":t["id"],"agent":agent,"role":t["role"],"model":name,"state":t["state"],"started":started,"samples":history,"harness":profile["kind"]}));
     }
-    Ok(json!({"turns":rows,"next":next}))
+    Ok(json!({"turns":rows,"next":next,"settled_tokens":run["tokens"]}))
 }
 
 #[cfg(test)]
@@ -776,6 +831,7 @@ mod tests {
         assert_eq!(r["turns"].as_array().unwrap().len(), 2);
         let reading = &r["turns"][0]["samples"][0]["models"]["gpt-6.2-sol"];
         assert_eq!(reading["tokens"], 11);
+        assert_eq!(r["turns"][0]["settled_breakdown"]["cached"], 4);
         let individual = milestone_usage(&run, root.path(), "legacy-task")?;
         assert_eq!(individual["tokens"], 11);
         assert_eq!(individual["usd"], reading["usd"]);
@@ -798,6 +854,38 @@ mod tests {
         assert_eq!(writer.history.last().unwrap().models["two"].usd, Some(0.01));
         Ok(())
     }
+    #[test]
+    fn settled_categories_use_only_reconciled_final_model_receipts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let sample: Sample = serde_json::from_value(json!({"at":1,"models":{
+            "itemized":{"tokens":20,"breakdown":{"input":5,"cached":6,"cache_write":2,"output":7}},
+            "invalid":{"tokens":4,"breakdown":{"input":5,"cached":0,"cache_write":0,"output":0}},
+            "total_only":{"tokens":3}
+        }}))?;
+        let turn = json!({"state":"received","settled_tokens":27});
+        let expected = Some(Breakdown {
+            input: 5,
+            cached: 6,
+            cache_write: 2,
+            output: 7,
+        });
+        assert_eq!(settled_breakdown(&turn, dir, Some(&sample))?, expected);
+        for case in [
+            json!({"state":"running","settled_tokens":27}),
+            json!({"state":"received","settled_tokens":28}),
+            json!({"state":"received"}),
+        ] {
+            assert_eq!(settled_breakdown(&case, dir, Some(&sample))?, None);
+        }
+        fs::write(dir.join("result.json"), r#"{"tokens":27}"#)?;
+        assert_eq!(
+            settled_breakdown(&json!({"state":"received"}), dir, Some(&sample))?,
+            expected
+        );
+        Ok(())
+    }
+
     #[test]
     fn resumed_exec_charges_only_the_increment_including_legacy_pages() -> Result<()> {
         let root = tempfile::tempdir()?;

@@ -307,6 +307,7 @@ impl Engine {
             }
             if role != "eval" {
                 if let Some(n) = res["tokens"].as_i64() {
+                    r["turns"][i]["settled_tokens"] = n.into();
                     r["tokens"] = json!(num(&r["tokens"]).saturating_add(n))
                 } else {
                     r["unknown_turns"] = json!(num(&r["unknown_turns"]) + 1)

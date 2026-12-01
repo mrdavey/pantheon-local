@@ -34,6 +34,11 @@ fn prices_itemized_usage_with_the_coordinator_and_preserves_receipts() -> Result
         .context("plan")?;
     let price = &rows(&plan["samples"]).last().unwrap()["models"]["Fixture Tariff"];
     assert_eq!(price["tokens"], 5);
+    assert_eq!(usage["settled_tokens"], run["tokens"]);
+    assert_eq!(
+        plan["settled_breakdown"],
+        json!({"input":3,"cached":1,"cache_write":0,"output":1})
+    );
     assert!((price["usd"].as_f64().context("estimated cost")? - 0.000012).abs() < 1e-12);
     svc.post(&format!("{url}/metrics/prices"), &json!({}))?;
     assert_eq!(

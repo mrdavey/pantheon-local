@@ -1798,6 +1798,11 @@ fn run_dashboard(h: &Harness) -> Result<()> {
     board.contains("Settled tokens")?;
     board.contains("Elapsed")?;
     board.contains("Agents working")?;
+    h.button("Settled token breakdown").focus()?;
+    b.key("\u{e007}")?;
+    b.xpath("//dt[.='Uncategorized']/following-sibling::dd")
+        .contains(&review["tokens"].as_u64().unwrap().to_string())?;
+    h.click("Settled token breakdown")?;
     b.xpath("//section[@aria-label='Metrics']")
         .contains(&review["tokens"].as_u64().unwrap().to_string())?;
     h.no_overflow()?;
@@ -2363,6 +2368,9 @@ fn run_metrics(h: &Harness) -> Result<()> {
     h.svc
         .post(&path, &json!({"kind":"chat","text":"Stream this answer"}))?;
     tokens.contains("7")?;
+    h.click("Settled token breakdown")?;
+    b.xpath("//dt[.='Entire run']/following-sibling::dd")
+        .contains("5")?;
     active_agents.contains("1")?;
     b.role("combobox", "Model").select("Fixture Chat")?;
     tokens.contains("2")?;
@@ -2382,6 +2390,9 @@ fn run_metrics(h: &Harness) -> Result<()> {
     b.role("combobox", "Model").select("")?;
     b.role("combobox", "Role").select("")?;
     tokens.contains("10")?;
+    b.xpath("//dt[.='Uncategorized']/following-sibling::dd")
+        .contains("10")?;
+    h.click("Settled token breakdown")?;
     active_agents.contains("0")?;
     b.xpath("//dt[.='Estimated cost (USD)']/following-sibling::dd")
         .contains("$0.002")?;
@@ -2419,6 +2430,43 @@ fn run_metrics(h: &Harness) -> Result<()> {
     h.no_overflow()
 }
 scenario!(desktop_run_metrics, mobile_run_metrics, run_metrics);
+
+fn settled_token_receipts(h: &Harness) -> Result<()> {
+    let run = h.svc.post("/runs", &json!({"path":h.repo("usage")?, "prompt":"Measure tariff lookup", "coordinator":"first","workers":["writer"]}))?;
+    let path = common::run_path(&run)?;
+    until("price lookup to settle", || {
+        Ok((h.svc.get(&path)?["pricing_revision"] == 1).then_some(()))
+    })?;
+    h.goto()?;
+    h.run_button("Quote export").click()?;
+    for view in ["Dashboard", "Metrics"] {
+        h.click(view)?;
+        h.click("Settled token breakdown")?;
+        let detail = h.b.label("Settled tokens for the entire run");
+        for (label, amount) in [
+            ("Entire run", "10"),
+            ("Input", "4"),
+            ("Other input", "3"),
+            ("Cache reads", "1"),
+            ("Cache writes", "0"),
+            ("Output", "1"),
+            ("Uncategorized", "5"),
+        ] {
+            detail
+                .xpath(&format!(
+                    ".//dt[.='{label}']/following-sibling::dd[.='{amount}']"
+                ))
+                .visible()?;
+        }
+        h.no_overflow()?;
+    }
+    Ok(())
+}
+scenario!(
+    desktop_settled_token_receipts,
+    mobile_settled_token_receipts,
+    settled_token_receipts
+);
 
 fn concurrent_agent_count(h: &Harness) -> Result<()> {
     let goal = "Count concurrent agents";

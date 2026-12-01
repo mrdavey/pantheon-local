@@ -174,6 +174,40 @@ function usagePlot(events, field, mode, start, span) {
   return { totals, segments, min, max };
 }
 
+const tokenCategories = [
+  ["input", "Other input"],
+  ["cached", "Cache reads"],
+  ["cache_write", "Cache writes"],
+  ["output", "Output"],
+];
+
+export function SettledTokenDetails({ data }) {
+  const parts = useMemo(() => {
+    const totals = { input: 0, cached: 0, cache_write: 0, output: 0 };
+    for (const turn of data.turns) {
+      if (!turn.settled_breakdown) continue;
+      for (const [key] of tokenCategories) totals[key] += turn.settled_breakdown[key];
+    }
+    return totals;
+  }, [data.turns]);
+  const total = data.settledTokens;
+  if (total == null) return null;
+  const known = Object.values(parts).reduce((sum, n) => sum + n, 0);
+  const itemized = known <= total ? known : 0;
+  return <Disclosure title="Settled token breakdown" className="settled-details">
+    <dl aria-label="Settled tokens for the entire run">
+      <div><dt>Entire run</dt><dd>{number.format(total)}</dd></div>
+      {itemized > 0 && <>
+        <div><dt>Input</dt><dd>{number.format(parts.input + parts.cached + parts.cache_write)}</dd></div>
+        {tokenCategories.filter(([key]) => key !== "output").map(([key, label]) =>
+          <div className="settled-input" key={key}><dt>{label}</dt><dd>{number.format(parts[key])}</dd></div>)}
+        <div><dt>Output</dt><dd>{number.format(parts.output)}</dd></div>
+      </>}
+      {total > itemized && <div><dt>Uncategorized</dt><dd>{number.format(total - itemized)}</dd></div>}
+    </dl>
+  </Disclosure>;
+}
+
 export function TokenTrend({ turns, start, end }) {
   const plot = useMemo(() => {
     const { events, total } = summarize(turns, {}, start, end);
@@ -506,6 +540,7 @@ export function Metrics({ run, api }) {
         !error && <Loading>Loading usage…</Loading>
       ) : (
         <>
+          <SettledTokenDetails data={data}/>
           <div className="usage-filters">
             <Select
               label="Time range"

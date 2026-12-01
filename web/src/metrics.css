@@ -179,3 +179,8 @@
 .usage-chart .usage-data-series { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .chart-selection { opacity: .18; }
 @media (max-width: 650px) { .usage-totals { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+
+.settled-details dl { margin: .35rem 0; max-width: 24rem; }
+.settled-details dl > div { display: flex; justify-content: space-between; gap: 1rem; padding: .2rem .5rem; }
+.settled-details dd { margin: 0; font-variant-numeric: tabular-nums; }
+.settled-details dl > .settled-input { padding-inline-start: 1.5rem; color: var(--muted); font-size: .85rem; }

@@ -26,7 +26,7 @@ export function useRunMetrics(run, api, paused = false) {
         if (controller.signal.aborted) return;
         for (const turn of reply.turns) store.merged.set(turn.id, turn);
         store.cursor = reply.next;
-        setData({ turns: [...store.merged.values()], now: Date.now() });
+        setData({ turns: [...store.merged.values()], settledTokens: reply.settled_tokens, now: Date.now() });
         setError("");
       } catch (e) {
         if (!controller.signal.aborted) setError(e.message);

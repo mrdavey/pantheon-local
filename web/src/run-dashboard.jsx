@@ -7,7 +7,7 @@ import { activityRoles } from "./activity-log";
 import { implementationLabel } from "./implementation";
 import { runDestination } from "./navigation";
 import { RouteLink } from "./route-link";
-import { TokenTrend } from "./metrics";
+import { SettledTokenDetails, TokenTrend } from "./metrics";
 import { useRunMetrics } from "./run-metrics-data";
 import { formatDuration } from "./duration";
 import { shortSummary } from "./run-summary";
@@ -76,7 +76,7 @@ function DashboardMetrics({ run, api, working }) {
       <div><dt>Agents working</dt><dd>{working}</dd></div>
     </dl>
     {error ? <p role="status">{error} <Button size="sm" variant="outline" onClick={retryMetrics}>Retry metrics</Button></p>
-      : data ? <TokenTrend turns={data.turns} start={bounds.first} end={bounds.end}/>
+      : data ? <><SettledTokenDetails data={data}/><TokenTrend turns={data.turns} start={bounds.first} end={bounds.end}/></>
       : <Loading>Loading metrics…</Loading>}
   </>;
 }
