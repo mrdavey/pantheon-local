@@ -163,7 +163,7 @@ struct Change {
     recipe: Option<PathBuf>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Session {
     url: String,
     token: String,
@@ -192,7 +192,7 @@ impl Session {
             .timeout(timeout)
             .build()?)
     }
-    fn running(dir: &Path) -> Option<String> {
+    fn running(dir: &Path) -> Option<Self> {
         let session = Self::load(dir).ok()?;
         let response = Self::client(Duration::from_millis(500))
             .ok()?
@@ -200,7 +200,7 @@ impl Session {
             .bearer_auth(&session.token)
             .send()
             .ok()?;
-        (response.status() == 204).then(|| workbench_link(&session.url, &session.token))
+        (response.status() == 204).then_some(session)
     }
 }
 /// Keep the launch folder and token in the fragment, local to this browser tab.
@@ -241,11 +241,12 @@ pub fn open_browser(link: &str) -> Result<()> {
         _ => bail!("browser launch failed"),
     }
 }
-fn reopen(dir: &Path, link: &str) -> Result<()> {
+fn reopen(dir: &Path, session: &Session) -> Result<()> {
     if !crate::launch::interactive() {
+        let link = workbench_link(&session.url, &session.token);
         println!("{link}");
         notify_update(dir);
-        if open_browser(link).is_err() {
+        if open_browser(&link).is_err() {
             eprintln!("{}", crate::launch::OPEN_LINK);
         }
         return Ok(());
@@ -268,14 +269,14 @@ fn reopen(dir: &Path, link: &str) -> Result<()> {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let dir = dir.to_owned();
                 let active = tokio::task::spawn_blocking(move || Session::running(&dir)).await;
-                if active.ok().flatten().as_deref() == Some(link) { misses = 0; }
+                if active.ok().flatten().as_ref() == Some(session) { misses = 0; }
                 else { misses += 1; }
             }
         };
         let closed = async {
             tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {}, _ = disconnected => {} }
         };
-        crate::launch::monitor(closed, crate::launch::Mode::Attached, link, notices).await;
+        crate::launch::monitor(closed, crate::launch::Mode::Attached, &session.url, &session.token, notices).await;
         crate::launch::farewell(crate::launch::Mode::Attached);
         Ok(())
     })
@@ -379,8 +380,8 @@ pub fn execute() -> Result<()> {
                 crate::assets::asset("index.html").is_some(),
                 "web interface missing: build web assets, then rebuild swarm"
             );
-            if let Some(link) = Session::running(&dir) {
-                return reopen(&dir, &link);
+            if let Some(session) = Session::running(&dir) {
+                return reopen(&dir, &session);
             }
             match service::serve(&dir, "127.0.0.1:0", true) {
                 Err(e) if e.downcast_ref::<service::AlreadyRunning>().is_some() => {}
@@ -388,8 +389,8 @@ pub fn execute() -> Result<()> {
             }
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(3) {
-                if let Some(link) = Session::running(&dir) {
-                    return reopen(&dir, &link);
+                if let Some(session) = Session::running(&dir) {
+                    return reopen(&dir, &session);
                 }
                 std::thread::sleep(Duration::from_millis(100))
             }

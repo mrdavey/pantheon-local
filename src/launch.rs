@@ -1,6 +1,8 @@
 //! The foreground launcher displays short, authenticated terminal hyperlinks.
 //! The terminal stays in cooked mode so the shell's signal keys still work.
 mod mark;
+mod status;
+use status::Status;
 
 use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -106,6 +108,7 @@ struct Notices {
     update: Option<serde_json::Value>,
     message: Option<String>,
     browser_failed: bool,
+    status: Status,
 }
 
 fn short_link(link: &str) -> &str {
@@ -184,15 +187,18 @@ fn frame(size: Size, link: &str, phase: f32, notices: &Notices, mode: Mode) -> V
     let top = if header { 3 } else { 1 };
     let footer = rows - 1;
     let available = footer - top;
-    let height = if columns >= 46 && available >= 19 + notice_rows {
+    let status = notices.status.lines(columns);
+    let status_rows = status.len().min(available.saturating_sub(2 + notice_rows));
+    let extra_rows = notice_rows + status_rows;
+    let height = if columns >= 46 && available >= 19 + extra_rows {
         14
-    } else if available >= 12 + notice_rows {
+    } else if available >= 12 + extra_rows {
         8
     } else {
         0
     };
     let width = if height == 14 { 40 } else { 24 };
-    let block = height + usize::from(height > 0) + 2 + notice_rows;
+    let block = height + usize::from(height > 0) + 2 + extra_rows;
     let mut row = top + available.saturating_sub(block) / 2;
     if header {
         place(2, "Pantheon Local", "\x1b[1m", false, None);
@@ -207,6 +213,10 @@ fn frame(size: Size, link: &str, phase: f32, notices: &Notices, mode: Mode) -> V
     place(row, "●  Workbench online", "\x1b[1m", true, None);
     row += 1;
     place(row, short_link(link), "\x1b[4;36m", true, Some(link));
+    for text in status.iter().take(status_rows) {
+        row += 1;
+        place(row, text, "", true, None);
+    }
     if let Some((label, url)) = update {
         row += 1;
         place(row, &label, "\x1b[1;33m", true, Some(url));
@@ -387,9 +397,11 @@ impl Drop for Screen {
 pub async fn monitor<T>(
     server: impl Future<Output = T>,
     mode: Mode,
-    link: &str,
+    origin: &str,
+    token: &str,
     mut notices: UnboundedReceiver<Notice>,
 ) -> T {
+    let link = crate::cli::workbench_link(origin, token);
     let browser = mode != Mode::Serve;
     let mut screen = if browser { Screen::enter() } else { None };
     let interactive_display = screen.is_some();
@@ -415,7 +427,20 @@ pub async fn monitor<T>(
     };
     let mut tick = tokio::time::interval(Duration::from_millis(110));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tokio::pin!(server);
+    let client = if interactive_display {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2))
+            .build()
+            .ok()
+    } else {
+        None
+    };
+    let endpoint = format!("{origin}/api/launcher");
+    let fetch = |delay| status::fetch(client.as_ref(), &endpoint, token, delay);
+    let next_status = fetch(Duration::ZERO);
+    tokio::pin!(next_status, server);
     loop {
         tokio::select! {
             result = &mut server => return result,
@@ -424,6 +449,13 @@ pub async fn monitor<T>(
                 notices_on_screen.browser_failed = !matches!(result, Ok(Ok(())));
                 if let Some(active) = &mut screen { active.size = None; }
                 else if !interactive_display && notices_on_screen.browser_failed { eprintln!("{OPEN_LINK}"); }
+            }
+            status = &mut next_status, if interactive_display => {
+                if notices_on_screen.status != status {
+                    notices_on_screen.status = status;
+                    if let Some(active) = &mut screen { active.size = None; }
+                }
+                next_status.set(fetch(Duration::from_secs(2)));
             }
             Some(notice) = notices.recv() => {
                 match notice {
@@ -447,7 +479,7 @@ pub async fn monitor<T>(
                 if screen.is_none() { screen = Screen::enter(); }
                 if let Some(active) = &mut screen {
                     if active.open_requested() && opening.is_none() { opening = Some(launch_browser()); }
-                    if active.refresh(link, &notices_on_screen, mode).is_err() { active.size = None; }
+                    if active.refresh(&link, &notices_on_screen, mode).is_err() { active.size = None; }
                 }
             }
         }
@@ -471,6 +503,7 @@ mod tests {
                             serde_json::json!({"latest":"9.1.0","url":"https://example.com"}),
                         ),
                         message: Some("Profile unavailable".into()),
+                        status: Status::Ready(Some(serde_json::from_value(serde_json::json!({"id":"abc123","state":"working","tokens":12345678,"working":3,"started":""})).unwrap())),
                         browser_failed: false,
                     },
                     Mode::Owner,
@@ -478,7 +511,7 @@ mod tests {
                 let mut occupied = std::collections::HashSet::new();
                 for line in &lines {
                     assert!((1..=rows).contains(&line.row));
-                    for col in line.column..line.column + line.text.chars().count() {
+                    for col in line.column..line.column + line.text.width() {
                         assert!((1..=columns).contains(&col));
                         assert!(
                             occupied.insert((line.row, col)),
@@ -491,6 +524,18 @@ mod tests {
                         .iter()
                         .any(|line| line.text.contains("Workbench online"))
                 );
+                if rows >= 12 {
+                    assert!(
+                        lines
+                            .iter()
+                            .any(|line| line.text.contains("Settled tokens 12,345,678"))
+                    );
+                    assert!(
+                        lines
+                            .iter()
+                            .any(|line| line.text.contains("3 agents working"))
+                    );
+                }
                 assert!(lines.iter().any(|line| line.text.contains("Ctrl+C")));
             }
         }

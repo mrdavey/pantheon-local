@@ -581,6 +581,10 @@ pub fn milestone_usage(run: &Value, root: &Path, task: &str) -> Result<Value> {
         json!({"tokens":tokens,"usd":cost,"partial_tokens":partial_tokens,"partial_cost":partial_cost,"turns":turns.len()}),
     )
 }
+pub fn is_agent_turn(turn: &Value) -> bool {
+    !matches!(turn["role"].as_str(), Some("eval" | "release"))
+}
+
 pub fn report(run: &Value, root: &Path, from: usize) -> Result<Value> {
     filtered_report(run, root, from, None)
 }
@@ -592,9 +596,7 @@ fn filtered_report(run: &Value, root: &Path, from: usize, task: Option<&str>) ->
     let mut rows = Vec::new();
     let mut next = turns.len();
     for (index, t) in turns.iter().enumerate().skip(from) {
-        if task.is_some_and(|id| t["task"] != id || t["role"] != "worker")
-            || matches!(t["role"].as_str(), Some("eval" | "release"))
-        {
+        if task.is_some_and(|id| t["task"] != id || t["role"] != "worker") || !is_agent_turn(t) {
             continue;
         }
         if t["state"] == "running" {

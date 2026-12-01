@@ -461,6 +461,17 @@ fn foreground_launcher_keeps_the_link_and_updates_on_screen() -> Result<()> {
     )?;
     fs::set_permissions(&opener, fs::Permissions::from_mode(0o700))?;
     fs::create_dir(&state)?;
+    let project = common::repo(&tmp.path().join("project"))?;
+    common::git(&project, &["commit", "--allow-empty", "-m", "Base"])?;
+    let gate = tmp.path().join("milestone-gate");
+    let profile =
+        serde_json::json!({"kind":"custom","executable":common::example("fixture-agent")?});
+    fs::write(
+        state.join("profiles.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "profiles":{"first":profile,"writer":profile,"writer-two":profile}
+        }))?,
+    )?;
     let release = "https://github.com/mrdavey/pantheon-local/releases/tag/v9.1.0";
     fs::write(
         state.join("update-check.json"),
@@ -473,7 +484,7 @@ fn foreground_launcher_keeps_the_link_and_updates_on_screen() -> Result<()> {
     ))?;
     // BSD and util-linux script both give the launcher a controlling terminal.
     let command = r#"stty ixon rows 31 cols 84; exec "$PANTHEON_TEST_BIN""#;
-    let launch_terminal = |transcript: &std::path::Path| -> Result<Daemon> {
+    let launch_terminal = |transcript: &std::path::Path, reduce_motion: bool| -> Result<Daemon> {
         let mut script = Command::new("script");
         if cfg!(target_os = "macos") {
             script.args(["-q", "/dev/null", "/bin/sh", "-c", command]);
@@ -486,7 +497,8 @@ fn foreground_launcher_keeps_the_link_and_updates_on_screen() -> Result<()> {
                 .env("PATH", &path)
                 .env("TERM", "xterm-256color")
                 .env_remove("SWARM_PLAIN")
-                .env_remove("REDUCE_MOTION")
+                .env("REDUCE_MOTION", if reduce_motion { "1" } else { "0" })
+                .env("SWARM_TEST_MILESTONE_GATE", &gate)
                 .env_remove("NO_COLOR")
                 .env("SWARM_STATE_DIR", &state)
                 .env("SWARM_UPDATE_URL", "http://127.0.0.1:1")
@@ -496,7 +508,7 @@ fn foreground_launcher_keeps_the_link_and_updates_on_screen() -> Result<()> {
                 .spawn()?,
         ))
     };
-    let mut daemon = launch_terminal(&transcript)?;
+    let mut daemon = launch_terminal(&transcript, false)?;
     let session = metadata(&mut daemon, &state.join("service.json"))?;
     let wait_text = |transcript: &std::path::Path, needle: &str| -> Result<String> {
         let start = Instant::now();
@@ -562,10 +574,46 @@ fn foreground_launcher_keeps_the_link_and_updates_on_screen() -> Result<()> {
     assert!(!String::from_utf8_lossy(&fs::read(&transcript)?).contains("\x1b[?1049l"));
     assert_eq!(session_check.send()?.status(), 204);
     let second_log = tmp.path().join("second-terminal");
-    let mut attached = launch_terminal(&second_log)?;
+    let mut attached = launch_terminal(&second_log, true)?;
     let second = wait_text(&second_log, "Close view")?;
     assert!(second.contains(&terminal_link));
     assert!(second.contains("Keep the service window open."));
+    wait_text(&transcript, "No runs yet")?;
+    wait_text(&second_log, "No runs yet")?;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let run: Value = client.post(format!("{origin}/api/runs")).bearer_auth(token)
+        .json(&serde_json::json!({"path":project,"prompt":"Count concurrent agents","coordinator":"first",
+            "workers":["writer","writer-two"],"delivery":"review"})).send()?.error_for_status()?.json()?;
+    let id = run["id"].as_str().context("run ID")?;
+    let label = format!("Run {} · In progress", &id[..6]);
+    for log in [&transcript, &second_log] {
+        let working = wait_text(log, "3 agents working")?;
+        assert!(working.contains(&label));
+        assert!(working.contains("Settled tokens 5"));
+    }
+    fs::write(gate, "")?;
+    let settled = common::until(common::TIMEOUT, || {
+        let run: Value = client
+            .get(format!("{origin}/api/runs/{id}"))
+            .bearer_auth(token)
+            .send()?
+            .error_for_status()?
+            .json()?;
+        Ok((run["state"] == "review"
+            && common::rows(&run["turns"])
+                .iter()
+                .all(|t| t["state"] != "running"))
+        .then_some(run))
+    })?;
+    let total = settled["tokens"].as_u64().context("settled tokens")?;
+    assert!(total > 5);
+    for log in [&transcript, &second_log] {
+        wait_text(log, &format!("0 agents working  ·  Settled tokens {total}"))?;
+        wait_text(log, "Ready to review")?;
+    }
     attached.0.stdin.as_mut().unwrap().write_all(b"\x03")?;
     wait_text(&second_log, "Terminal view closed.")?;
     wait_text(&second_log, "\x1b[?1049l")?;

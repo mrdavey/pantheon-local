@@ -214,7 +214,6 @@ pub fn serve(dir: &Path, listen: &str, browser: bool) -> Result<()> {
     }
     let meta = Metadata(dir.join("service.json"));
     write_local(&meta.0, &json!({"url":origin,"token":token}))?;
-    let link = crate::cli::workbench_link(&origin, &token);
     let (notices, notifications) = tokio::sync::mpsc::unbounded_channel();
     let update_notice = notices.clone();
     let update_dir = dir.to_path_buf();
@@ -267,7 +266,8 @@ pub fn serve(dir: &Path, listen: &str, browser: bool) -> Result<()> {
             } else {
                 crate::launch::Mode::Serve
             };
-            crate::launch::monitor(tokio::spawn(server), mode, &link, notifications).await?
+            crate::launch::monitor(tokio::spawn(server), mode, &origin, &token, notifications)
+                .await?
         });
     state.shutdown.store(true, Ordering::Release);
     scheduler.thread().unpark();
@@ -553,6 +553,7 @@ impl Local {
                 setup(&self.dir)
             }
             ("GET", ["destinations"]) => Ok(json!(release::destinations(&self.dir)?)),
+            ("GET", ["launcher"]) => Ok(json!(self.engine.store.launcher_run()?)),
             ("GET", ["snapshot"]) => {
                 let mut snap = self.engine.store.snapshot()?;
                 if let Some(runs) = snap["runs"].as_array_mut() {

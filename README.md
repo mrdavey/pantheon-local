@@ -26,6 +26,8 @@ On macOS, you can also download the prebuilt archive from [GitHub Releases](http
 
 In an interactive terminal, `swarm` and `swarm open` open the browser and show a rotating Pantheon mark while the workbench is online. Keyboard shortcuts appear in bold cyan when terminal colors are enabled. Click the local address or press **Enter** to open the signed-in workbench. Update notices appear below the address and link to the release. Keep the service window open. **Ctrl+C** stops the service in its original window or closes a reconnected view. Use `REDUCE_MOTION=1` for a still mark or `SWARM_PLAIN=1` for plain text. `swarm serve` and redirected output always print the link.
 
+Below the link, the terminal shows the run ID, status, number of agents working, and settled tokens. It refreshes every two seconds, even with reduced motion. Settled tokens update as turns finish. If you have several runs, the launcher favors runs with agents working, then open runs, with the newest first in each group.
+
 ### Start a run
 
 1. Configure your agent in its CLI or Hermes Desktop. Open **Runs → + New run** (or **Runs** for your first run), describe the goal, and attach any reference files. A new team starts with one coordinator and three workers. Under **Team**, use **Add agent** to choose a harness, model ID, and thinking effort. Add or remove workers to set the team size. Each agent has its own settings, even when several use the same harness.
