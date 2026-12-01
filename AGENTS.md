@@ -47,6 +47,6 @@ Configure workspace edits for worker turns across built-in adapters. Keep the re
 
 Use private, short-lived temp directories for evaluator and preview sockets. Recheck infrastructure failures against the pinned candidate and the active suite. Keep earlier evaluation logs.
 
-Keep Dashboard and Metrics on the shared elapsed-time display. Link dashboard rows to URL-backed entries and keep roster, messages and activity under Agents. Preserve parent run and candidate IDs for implementation follow-ups.
+Keep Dashboard and Metrics on the same elapsed-time and token receipt data. Run renames update the saved title in every phase. Link dashboard rows to URL-backed entries and keep roster, messages and activity under Agents. Preserve parent run and candidate IDs for implementation follow-ups.
 
 Evidence-only assignments use an explicit verification receipt at the clean assigned base. Preserve the parent on replacement and discard rejected review batches before retrying the original checkout. Keep retries bounded per blocker and tie coordinator chat recovery guidance to the pending failure observation.

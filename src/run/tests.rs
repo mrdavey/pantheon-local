@@ -8,6 +8,46 @@ fn fixture() -> Result<(tempfile::TempDir, Engine)> {
     Ok((dir, e))
 }
 #[test]
+fn rename_persists_without_restarting_work_or_overwriting_the_brief() -> Result<()> {
+    let (dir, engine) = fixture()?;
+    for state in ["planning", "working", "stopped", "landed"] {
+        let mut run = json!({"id":state, "project":"test-project", "state":state, "input":{"prompt":"Original brief"}});
+        engine.store.save(&mut run, "created", &[])?;
+        let rename = json!({"id":"rename-once","kind":"rename","text":"  Release   [候補]  "});
+        let mut saved = engine.command(state, rename.clone())?;
+        assert_eq!(saved["state"], state);
+        assert_eq!(saved["title"], "Release [候補]");
+        assert_eq!(saved["input"]["prompt"], "Original brief");
+        record_title(&mut saved, &json!({"title":"Planner title"}));
+        assert_eq!(saved["title"], "Release [候補]");
+        assert_eq!(
+            engine.command(state, rename)?["revision"],
+            saved["revision"]
+        );
+        for name in [String::from("  "), "界".repeat(81)] {
+            assert!(
+                engine
+                    .command(state, json!({"kind":"rename","text":name}))
+                    .is_err()
+            );
+        }
+    }
+    let history = engine.store.project_history("test-project", 0)?;
+    assert_eq!(history.len(), 4);
+    assert!(
+        history
+            .iter()
+            .all(|r| r["title"] == "Release [候補]" && r["title_edited"] == true)
+    );
+    drop(engine);
+    assert_eq!(
+        Store::open(dir.path())?.get("landed")?["title"],
+        "Release [候補]"
+    );
+    Ok(())
+}
+
+#[test]
 fn historical_failures_are_indexed_once_without_waking_a_landed_run() -> Result<()> {
     let (dir, engine) = fixture()?;
     let mut r = json!({"id":"legacy","state":"landed","tasks":[{"id":"verify","state":"superseded","previous_failure":"incorrect base","superseded_by":"recheck"}],

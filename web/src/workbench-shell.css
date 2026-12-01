@@ -651,6 +651,8 @@ input[data-slot=input]:not([type=checkbox],[type=radio],[type=range]):focus-visi
 }
 
 /* Run details */
+.run-name-form {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.45rem .6rem;align-items:center}
+.run-name-form label,.run-name-form small {grid-column:1 / -1}
 .run-settings-dialog > section {padding-block:.8rem;border-top:1px solid var(--line)}
 .run-settings-dialog h3 {margin:0 0 .65rem}
 .run-settings-dialog .settings-details {margin:0;grid-template-columns:minmax(6rem,30%) minmax(0,1fr);font-size:.9rem}

@@ -7,14 +7,15 @@ import { activityRoles } from "./activity-log";
 import { implementationLabel } from "./implementation";
 import { runDestination } from "./navigation";
 import { RouteLink } from "./route-link";
+import { TokenTrend } from "./metrics";
 import { useRunMetrics } from "./run-metrics-data";
 import { formatDuration } from "./duration";
 import { shortSummary } from "./run-summary";
 import { coordinatorStatus, Loading, Status } from "./status";
 import "./run-dashboard.css";
 
-function DashboardCard({ run, tab, title, icon: Icon, children, onNavigate }) {
-  return <Card asChild><section className="dashboard-card" aria-label={title}>
+function DashboardCard({ run, tab, title, icon: Icon, children, onNavigate, feed = false }) {
+  return <Card asChild><section className={feed ? "dashboard-card dashboard-feed" : "dashboard-card"} aria-label={title}>
     <h2><RouteLink reset values={runDestination(run.id, tab)} aria-label={`Open ${title}`} onNavigate={onNavigate}>
       <Icon aria-hidden="true"/>{title}<ArrowUpRight aria-hidden="true"/>
     </RouteLink></h2>
@@ -66,11 +67,18 @@ function RecentFeed({ api, path, revision, field, empty, toRow, ...list }) {
   return page.length ? <Entries {...list} rows={page.map(toRow)}/> : <p>{empty}</p>;
 }
 
-function Elapsed({ run, api }) {
+function DashboardMetrics({ run, api, working }) {
   const { data, error, bounds, retryMetrics } = useRunMetrics(run, api);
-  if (error) return <Button size="sm" variant="outline" onClick={retryMetrics} title={error}>Retry timing</Button>;
-  if (!data) return <Loading>Loading timing…</Loading>;
-  return formatDuration(bounds.end - bounds.first);
+  return <>
+    <dl className="dashboard-metrics">
+      <div><dt>Settled tokens</dt><dd>{run.tokens?.toLocaleString() ?? "—"}</dd></div>
+      <div><dt>Elapsed</dt><dd>{data ? formatDuration(bounds.end - bounds.first) : "—"}</dd></div>
+      <div><dt>Agents working</dt><dd>{working}</dd></div>
+    </dl>
+    {error ? <p role="status">{error} <Button size="sm" variant="outline" onClick={retryMetrics}>Retry metrics</Button></p>
+      : data ? <TokenTrend turns={data.turns} start={bounds.first} end={bounds.end}/>
+      : <Loading>Loading metrics…</Loading>}
+  </>;
 }
 
 const priority = { running: 0, blocked: 1, question: 1, interrupted: 1, pending: 2, committed: 3 };
@@ -95,6 +103,8 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
       agents.push({ id:agent, details:{agent}, text:name, state:working ? "running" : "idle" });
     }
   }
+  // Stable sort preserves roster order within each group as turns start and finish.
+  agents.sort((a, b) => Number(b.state === "running") - Number(a.state === "running"));
   return <section className="run-dashboard" aria-label="Run dashboard">
     <DashboardCard run={run} title="Milestones" tab="milestones" icon={ListTree}>
       {tasks.length ? <>
@@ -106,13 +116,9 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
       </> : <p>{run.question || "No milestones yet."}</p>}
     </DashboardCard>
     <DashboardCard run={run} title="Metrics" tab="metrics" icon={ChartNoAxesCombined}>
-      <dl className="dashboard-metrics">
-        <div><dt>Settled tokens</dt><dd>{run.tokens?.toLocaleString() ?? "—"}</dd></div>
-        <div><dt>Elapsed</dt><dd><Elapsed run={run} api={api}/></dd></div>
-        <div><dt>Agents working</dt><dd>{active.length}</dd></div>
-      </dl>
+      <DashboardMetrics run={run} api={api} working={active.length}/>
     </DashboardCard>
-    <DashboardCard run={run} title="Activity Log" tab="activity" icon={Activity}>
+    <DashboardCard run={run} feed title="Activity Log" tab="activity" icon={Activity}>
       <RecentFeed run={run} tab="activity" title="activity" api={api} path={path + "/activity?size=20"} revision={run.revision} field="items" empty="No activity yet."
         toRow={row => ({id:row.id, details:{turn:row.id}, text:shortSummary(row.detail, 85) || activityRoles[row.role] || row.role, state:row.state})}/>
     </DashboardCard>
@@ -125,7 +131,7 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
         id:m.id, details:{reply:m.id}, by:m.role === "user" ? "You" : m.role === "reviewer" ? "Coordinator review" : "Coordinator", text:shortSummary(m.text, 100)
       }))}/>
     </DashboardCard>
-    <DashboardCard run={run} title="Agent messages" tab="messages" icon={MessagesSquare}>
+    <DashboardCard run={run} feed title="Agent messages" tab="messages" icon={MessagesSquare}>
       <RecentFeed run={run} tab="messages" title="agent messages" api={api} path={path + "/messages"} revision={run.mail_revision} field="messages" empty="No agent messages yet."
         toRow={m => ({id:m.id, details:{message:m.id}, by:m.sender?.worker || m.sender?.name, text:shortSummary(m.text, 100)})}/>
     </DashboardCard>

@@ -1808,6 +1808,36 @@ fn run_dashboard(h: &Harness) -> Result<()> {
             "dashboard-desktop.png"
         }))?;
     }
+    let trend =
+        board.xpath(".//*[@role='img' and contains(@aria-label,'Cumulative reported usage')]");
+    trend.visible()?;
+    let initial_usage = trend.attr("aria-label")?;
+    ensure!(
+        b.eval(
+            r#"
+        const card = document.querySelector('.dashboard-feed[aria-label="Activity Log"]');
+        const list = card.querySelector('ul');
+        return list.scrollHeight > list.clientHeight &&
+          Math.abs(card.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom -
+            parseFloat(getComputedStyle(card).paddingBottom) - 1) <= 2;
+    "#,
+            vec![]
+        )? == true
+    );
+    h.click("Run settings")?;
+    let name = b.label("Run name");
+    name.fill("x".repeat(81).as_str())?;
+    b.text("Use 80 characters or fewer.").visible()?;
+    name.fill("Export [QA]")?;
+    b.key("\u{e007}")?;
+    until("renamed run to persist", || {
+        Ok((h.svc.get(&path)?["title"] == "Export [QA]").then_some(()))
+    })?;
+    h.click("Close dialog")?;
+    b.role("heading", "Export [QA]").visible()?;
+    b.reload()?;
+    b.role("heading", "Export [QA]").visible()?;
+    ensure!(b.url()? == url);
     let elapsed = board
         .xpath(".//dt[.='Elapsed']/following-sibling::dd")
         .text_content()?;
@@ -1865,6 +1895,9 @@ fn run_dashboard(h: &Harness) -> Result<()> {
     }
     let history = board.xpath(".//section[@aria-label='Coordinator chat']");
     history.contains("Dashboard question 4")?;
+    until("token chart to update from new receipts", || {
+        Ok((trend.attr("aria-label")? != initial_usage).then_some(()))
+    })?;
     ensure!(b.eval("const list = document.querySelector('.dashboard-card[aria-label=\"Coordinator chat\"] ul'); return list.scrollHeight > list.clientHeight", vec![])? == true);
     history
         .xpath(".//a[contains(.,'Dashboard question 2')]")
@@ -2400,6 +2433,8 @@ fn concurrent_agent_count(h: &Harness) -> Result<()> {
     let count = "//dt[.='Agents working']/following-sibling::dd";
     let three = h.b.xpath(&format!("{count}[.='3']"));
     three.visible()?;
+    h.b.xpath("//section[@aria-label='Agents']//li[1]/a[contains(@href,'worker%3A')]")
+        .visible()?;
     h.b.role("link", "Open Metrics").click()?;
     three.visible()?;
     h.b.role("combobox", "Agent").select("writer-two")?;

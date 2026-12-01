@@ -1,3 +1,5 @@
+import { Input } from "./components/ui/input";
+import { Label } from "./components/ui/label";
 import { Button } from "./components/ui/button";
 import React, { useState } from "react";
 import { Dialog } from "./dialog.jsx";
@@ -21,6 +23,16 @@ export function RunSettings({
   onClose,
 }) {
   const [confirm, setConfirm] = useState(false);
+  const [draftName, setDraftName] = useState(null);
+  const currentName = runTitle(run);
+  const name = draftName ?? currentName;
+  const normalizedName = name.trim().replace(/\s+/g, " ");
+  const tooLong = Array.from(normalizedName).length > 80;
+  const canRename = normalizedName && !tooLong && normalizedName !== currentName;
+  async function rename(event) {
+    event.preventDefault();
+    if (canRename && await send(run, {kind:"rename", text:normalizedName})) setDraftName(null);
+  }
   const paused = run.state === "stopped";
   const landed = run.state === "landed";
   const overBudget = overTokenTarget(run);
@@ -54,7 +66,13 @@ export function RunSettings({
       title={confirm ? "Delete this run?" : "Run settings"}
       onClose={onClose}
     >
-      <p className="settings-title">{runTitle(run)}</p>
+      {confirm ? <p className="settings-title">{currentName}</p> : <form className="run-name-form" onSubmit={rename}>
+        <Label htmlFor="settings-run-name">Run name</Label>
+        <Input id="settings-run-name" value={name} onChange={event => setDraftName(event.target.value)} required
+          aria-invalid={tooLong || undefined} aria-describedby={tooLong ? "run-name-limit" : undefined}/>
+        <Button type="submit" variant="outline" disabled={busy || !canRename}>Rename</Button>
+        {tooLong && <small id="run-name-limit">Use 80 characters or fewer.</small>}
+      </form>}
       {error && (
         <p role="alert" className="notice error">
           {error}

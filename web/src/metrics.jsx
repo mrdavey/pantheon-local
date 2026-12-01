@@ -174,6 +174,28 @@ function usagePlot(events, field, mode, start, span) {
   return { totals, segments, min, max };
 }
 
+export function TokenTrend({ turns, start, end }) {
+  const plot = useMemo(() => {
+    const { events, total } = summarize(turns, {}, start, end);
+    if (total.tokens == null) return null;
+    return usagePlot(events, "tokens", "total", start, Math.max(1, end - start));
+  }, [turns, start, end]);
+  if (!plot) return <p>No token history yet.</p>;
+  const height = 50;
+  const scale = Math.max(1, plot.max);
+  const y = value => height - height * value / scale;
+  const line = plot.totals.map((v, i) => `L ${240 * (i + 1) / plot.totals.length} ${y(v)}`).join(" ");
+  const total = plot.totals.at(-1);
+  return <figure className="dashboard-trend">
+    <figcaption>Token growth <span>{compact.format(total)}</span></figcaption>
+    <svg viewBox="0 -2 240 54" preserveAspectRatio="none" role="img"
+      aria-label={`Cumulative reported usage over the run, ${number.format(total)} tokens`}>
+      <line x2="240" y1={height} y2={height}/>
+      <path d={`M 0 ${height} ${line}`}/>
+    </svg>
+  </figure>;
+}
+
 function UsageChart({ events, field, mode, start, end, selectRange }) {
   const [drag, setDrag] = useState(null);
   const [inspection, setInspection] = useState(null);

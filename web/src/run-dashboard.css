@@ -48,3 +48,11 @@
 .dashboard-entries a { justify-content: space-between; min-height: 2.75rem; padding: .35rem .25rem; }
 .dashboard-entries li:last-child a { justify-content: start; color: var(--clay); }
 .dashboard-entries svg { width: .9rem; height: .9rem; }
+
+.dashboard-feed:has(.dashboard-entries) { min-height: 16rem; }
+.dashboard-feed .dashboard-entries { flex: 1 1 0; min-height: 0; max-height: none; }
+.dashboard-trend { margin: auto 0 0; }
+.dashboard-trend figcaption { display: flex; justify-content: space-between; color: var(--muted); font-size: .85rem; }
+.dashboard-trend svg { display: block; width: 100%; height: 3.4rem; margin-top: .35rem; }
+.dashboard-trend line { stroke: var(--line); vector-effect: non-scaling-stroke; }
+.dashboard-trend path { fill: none; stroke: var(--clay); stroke-width: 2; vector-effect: non-scaling-stroke; }

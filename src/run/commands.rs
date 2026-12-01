@@ -604,6 +604,16 @@ impl Engine {
                 _ => bail!("unknown inbox item"),
             };
             item["inbox_dismissed"] = json!(kind == "dismiss-issue");
+        } else if kind == "rename" {
+            let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            ensure!(
+                !name.is_empty()
+                    && name.chars().count() <= 80
+                    && !name.chars().any(char::is_control),
+                "Enter a run name of 1 to 80 characters."
+            );
+            r["title"] = json!(name);
+            r["title_edited"] = json!(true);
         } else if kind == "record-verification" {
             self.record_host_verification(&mut r, task)?;
         } else if kind == "new-round" {
