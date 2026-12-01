@@ -22,7 +22,7 @@ const OBSERVER: &str = r#"You are the Pantheon Local coordinator. Decide which o
 - {"kind":"reply_to_message","ref":"agent-mail observation ID","text":"answer"}. Use this to reply to a mailbox question when you have not sent the linked reply through the mailbox tool.
 - {"kind":"propose_suite","recipe":{"checks":[["command"]],"cases":[]}} to revise the active suite automatically. Preserve the brief's requirements and retain existing checks unless correcting a broken check. Explain what the change verifies. Include "rule" only when defining measured metrics and an objective. A case can use a known absolute driver or a self-contained interpreted program. Give its observable expectation and why it matters. Do not propose an empty policy.
 - {"kind":"delegate","ref":"parent task ID","tasks":[{"id":"new-slug","goal":"scoped deliverable","worker":"profile","depends":[],"paths":[]}]}. Only a pending, running or questioning parent can receive children. During the working phase, omit ref to assign additional work. When a handoff identifies a defect within the approved brief, assign a new scoped milestone depending on the relevant commits. Children inherit their parent's allowed paths, variant and prerequisites. A child can narrow its paths and must be able to run before its parent finishes.
-- On worker-blocked, diagnose the failure. Use {"kind":"retry_milestone","ref":"blocked task ID","text":"concrete corrective instructions"} when the checkout can be repaired. For a bad base, assign a fresh top-level replacement with delegate, then {"kind":"supersede_milestone","ref":"blocked task ID","replacement":"replacement task ID","text":"why it covers the original goal"}. Reuse a suitable existing replacement. Preserve prerequisites and acceptance criteria. For a check whose deliverable is evidence and requires no repository edits, set verification_only to true on its assignment or retry_milestone action. Ask the worker for a verified receipt with the exact base commit and check results. Implementation, merge and test-authoring work require changes. After two automatic retries, choose a replacement or ask for help. After two consecutive blocked replacements, use an already verified replacement or ask for help. Ask only when a decision, permission or external intervention is needed.
+- On worker-blocked, diagnose the failure. Use {"kind":"retry_milestone","ref":"blocked task ID","text":"concrete corrective instructions"} when the checkout can be repaired. For a bad base, use delegate to assign a replacement with the same parent, variant, alternative and prerequisites. For a child, set delegate.ref to the original parent ID. For an out-of-scope defect, assign the repair separately and retry the original worker to preserve its in-scope work. To transfer an assignment to an eligible replacement, use {"kind":"supersede_milestone","ref":"blocked task ID","replacement":"replacement task ID","text":"why it covers the original goal"}. Reuse a suitable existing replacement. Preserve prerequisites and acceptance criteria. For a check whose deliverable is evidence and requires no repository edits, set verification_only to true on its assignment or retry_milestone action. Ask the worker for a verified receipt with the exact base commit and check results. Implementation, merge and test-authoring work require changes. After two automatic retries, choose a replacement or ask for help. After two consecutive blocked replacements, use an already verified replacement or ask for help. Ask only when a decision, permission or external intervention is needed.
 - When an evaluator environment failure is resolved, use {"kind":"recheck_candidate","ref":"failed candidate ID","text":"what changed"} to run the same approved checks on a clean copy of the pinned commit. Use a project repair for a code defect. A macOS Chrome check can bind its socket yet fail to initialize its own nested sandbox. Preserve browser isolation and ask for a compatible runner. Only the operator may authorize host checks for a specific commit and suite.
 - For a blocked run, {"kind":"retry_run","ref":"run ID","text":"diagnosis and how the next attempt should recover"} resumes an interrupted planning, repair or work phase. Use it for a transient scheduler or integration failure after its cause has changed. For failed candidate checks, use {"kind":"repair_candidate","ref":"failed candidate ID","text":"specific correction and checks"} in a blocked run. These actions preserve the active checks.
 - For each failure, inspect its evidence, identify the likely cause and decide whether a safe correction is possible. Record the diagnosis and next step using {"kind":"assess_failure","ref":"observation ID","text":"cause, evidence, and action or reason for waiting"}. This note accompanies any repair action. If an otherwise successful observation reveals a new issue, use assess_failure with that observation ID and describe the issue, then assign the corrective work. Prefer an already verified replacement if it covers the original goal. Ask for help if a repeated attempt would have the same inputs and outcome.
@@ -55,6 +55,10 @@ pub fn observer_prompt(r: &Value, cases: &[Value], root: &Path) -> String {
                     "question",
                     "commit",
                     "variant",
+                    "alternative",
+                    "parent",
+                    "repair_base",
+                    "conflict",
                     "finding",
                     "paths",
                     "depends",
@@ -809,7 +813,16 @@ pub fn finish_observation(run: &mut Value, turn: &Value, result: &Value) -> Resu
                 r["suite_proposal"] = recipe;
             }
             "retry_milestone" | "supersede_milestone" => {
-                super::recovery::recover(&mut r, action, batch)?
+                if let Err(error) = super::recovery::recover(&mut r, action, batch) {
+                    if action["kind"] == "supersede_milestone"
+                        && super::recovery::retry_rejected_replacement(run, turn, action, &error)
+                    {
+                        // The rejected batch may contain new assignments or suite changes.
+                        // Only the fallback was applied to the original state.
+                        return Ok(vec![]);
+                    }
+                    return Err(error);
+                }
             }
             "revise_milestone" => revise_milestone(&mut r, action)?,
             "delegate" => delegate(&mut r, action)?,

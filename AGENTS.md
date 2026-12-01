@@ -49,4 +49,4 @@ Use private, short-lived temp directories for evaluator and preview sockets. Rec
 
 Keep Dashboard and Metrics on the shared elapsed-time display. Link dashboard rows to URL-backed entries and keep roster, messages and activity under Agents. Preserve parent run and candidate IDs for implementation follow-ups.
 
-Evidence-only assignments use an explicit verification receipt at the clean assigned base. Keep retries bounded per blocker and tie coordinator chat recovery guidance to the pending failure observation.
+Evidence-only assignments use an explicit verification receipt at the clean assigned base. Preserve the parent on replacement and discard rejected review batches before retrying the original checkout. Keep retries bounded per blocker and tie coordinator chat recovery guidance to the pending failure observation.

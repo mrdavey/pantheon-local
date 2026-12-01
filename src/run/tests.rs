@@ -1505,3 +1505,96 @@ fn queued_blocker_recovers_after_an_unrelated_failed_review() -> Result<()> {
     assert_eq!(run["failure_log"][0]["state"], "reviewed");
     Ok(())
 }
+
+#[test]
+fn rejected_child_replacement_retries_only_the_original_checkout() -> Result<()> {
+    let (dir, engine) = fixture()?;
+    let mut run = json!({"id":"child-recovery","state":"working","project":"p",
+        "input":{"workers":["w"]},"tasks":[{"id":"parent","state":"pending"},
+        {"id":"child","worker":"w","parent":"parent","paths":["tests"],"base":"original-base",
+        "state":"blocked","finding":"The test exposed a defect outside my scope","failed_receipt":{"result":"failed"}}]});
+    observe(&mut run, "worker-completed", "earlier", "Other work");
+    recovery::report_failures(&mut run);
+    let observation = run["tasks"][1]["failure_observation"].clone();
+    let turn = json!({"task":observation,"id":"review-turn"});
+    let prompt = experiment::observer_prompt(&run, &[], dir.path());
+    assert!(prompt.contains(r#""parent":"parent""#));
+    let response = json!({"text":json!({"actions":[
+        {"id":"add","kind":"delegate","tasks":[{"id":"new","worker":"w","goal":"verify the repair"}]},
+        {"id":"replace","kind":"supersede_milestone","ref":"child","replacement":"new","text":"Verify on a repaired base"}]}).to_string()});
+    let error = experiment::finish_observation(&mut run, &turn, &response).unwrap_err();
+    assert!(error.to_string().contains("same parent"));
+    assert_eq!(a(&run["tasks"]).len(), 2);
+    engine.failed_review(&mut run, &turn, &error, false)?;
+    assert_eq!(run["tasks"][1]["state"], "blocked");
+
+    // A held task, exhausted budget or prior retry still requires another decision.
+    for (field, value) in [
+        (
+            "inbox",
+            json!([{"state":"open","blocking":true,"tasks":["child"]}]),
+        ),
+        (
+            "inbox",
+            json!([{"state":"open","blocking":true,"tasks":[]}]),
+        ),
+        ("input", json!({"workers":["w"],"token_target":1})),
+    ] {
+        let mut held = run.clone();
+        held[field] = value;
+        held["tokens"] = json!(1);
+        assert!(experiment::finish_observation(&mut held, &turn, &response).is_err());
+        assert_eq!(held["tasks"][1]["state"], "blocked");
+    }
+    for (field, value) in [("automatic_retries", 1), ("replacement_depth", 2)] {
+        let mut exhausted = run.clone();
+        exhausted["tasks"][1][field] = json!(value);
+        assert!(experiment::finish_observation(&mut exhausted, &turn, &response).is_err());
+        assert_eq!(exhausted["tasks"][1]["state"], "blocked");
+    }
+    // A top-level assignment can have a different invalid replacement, e.g.
+    // one that drops its prerequisite. Keep that prerequisite on the retry.
+    let mut top_level = run.clone();
+    top_level["tasks"][1]["parent"] = json!("");
+    top_level["tasks"][1]["depends"] = json!(["parent"]);
+    experiment::finish_observation(&mut top_level, &turn, &response)?;
+    assert_eq!(top_level["tasks"][1]["state"], "pending");
+    assert_eq!(top_level["tasks"][1]["depends"], json!(["parent"]));
+    assert!(!scheduler::ready_workers(&top_level).contains(&1));
+    // A valid correction may still delegate a sibling with the original parent.
+    let mut corrected = run.clone();
+    let mut sibling: Value = serde_json::from_str(s(&response, "text"))?;
+    sibling["actions"][0]["ref"] = json!("parent");
+    experiment::finish_observation(&mut corrected, &turn, &json!({"text":sibling.to_string()}))?;
+    assert_eq!(corrected["tasks"][1]["state"], "superseded");
+    assert_eq!(corrected["tasks"][2]["parent"], "parent");
+
+    observe(&mut run, "worker-completed", "later", "More work");
+    experiment::finish_observation(&mut run, &turn, &response)?;
+    assert_eq!(a(&run["tasks"]).len(), 2);
+    let child = &run["tasks"][1];
+    assert_eq!(child["state"], "pending");
+    assert_eq!(child["automatic_retries"], 1);
+    assert_eq!(child["parent"], "parent");
+    assert_eq!(scheduler::ready_workers(&run), vec![1]);
+    assert_eq!(child["base"], "original-base");
+    assert_eq!(child["paths"], json!(["tests"]));
+    assert_eq!(child["failed_receipt"]["result"], "failed");
+    assert_eq!(child["previous_failure"], child["finding"]);
+    assert_eq!(
+        a(&run["observations"])
+            .iter()
+            .map(|o| s(o, "ref"))
+            .collect::<Vec<_>>(),
+        ["earlier", "later"]
+    );
+    for entry in a(&run["failure_log"]) {
+        assert_eq!(entry["state"], "reviewed");
+        assert!(s(entry, "decision").contains("same parent"));
+    }
+    assert!(s(&run, "observer_error").is_empty());
+    assert!(run["review_failure_id"].is_null());
+    experiment::finish_observation(&mut run, &turn, &response)?;
+    assert_eq!(run["tasks"][1]["automatic_retries"], 1);
+    Ok(())
+}

@@ -222,6 +222,60 @@ pub(super) fn recover(r: &mut Value, action: &Value, batch: &[Value]) -> Result<
     Ok(())
 }
 
+/// A rejected correction can leave a repairable worker stranded. Retry its original
+/// checkout once, dropping the invalid proposal and retaining unrelated observations.
+pub(super) fn retry_rejected_replacement(
+    r: &mut Value,
+    turn: &Value,
+    action: &Value,
+    error: &anyhow::Error,
+) -> bool {
+    let target = s(action, "ref");
+    let Some(report) = find(&r["failure_log"], s(r, "review_failure_id")) else {
+        return false;
+    };
+    let review = &r["failure_log"][report];
+    if review["retried_decision"] != true || review["task"] != turn["task"] {
+        return false;
+    }
+    let Some(task_index) = find(&r["tasks"], target) else {
+        return false;
+    };
+    let task = &r["tasks"][task_index];
+    if task_index < num(&r["task_start"]) as usize
+        || task["state"] != "blocked"
+        || num(&task["automatic_retries"]) != 0
+        || num(&task["replacement_depth"]) >= 2
+    {
+        return false;
+    }
+    let Some(last) = find(&r["observations"], s(turn, "task")) else {
+        return false;
+    };
+    let Some(index) = a(&r["observations"])[..=last].iter().position(|ob| {
+        ob["id"] == task["failure_observation"]
+            && ob["kind"] == "worker-blocked"
+            && ob["ref"] == target
+    }) else {
+        return false;
+    };
+    let observation = r["observations"][index].clone();
+    let retry = json!({"kind":"retry_milestone","ref":target,"text":"Resume from the saved checkout and failure evidence. Preserve the assigned scope and checks. Complete the in-scope work you can verify and ask the coordinator for any repair needed outside that scope."});
+    if recover(r, &retry, std::slice::from_ref(&observation)).is_err() {
+        return false;
+    }
+    let reason = format!(
+        "Retried {target} in its original checkout after the corrected replacement was rejected: {error:#}"
+    );
+    failure_log::decision(r, s(&observation, "id"), "reviewed", &reason, turn);
+    failure_log::finish_review(r, turn, &reason);
+    r["observations"].as_array_mut().unwrap().remove(index);
+    r["observer_error"] = Value::Null;
+    r["review_feedback"] = Value::Null;
+    r["observer_session"] = Value::Null;
+    true
+}
+
 pub(super) fn supersede(
     r: &mut Value,
     id: &str,
@@ -246,12 +300,17 @@ pub(super) fn supersede(
     let j = index(&r["tasks"], replacement)?;
     let other = &r["tasks"][j];
     ensure!(
+        s(old, "parent") == s(other, "parent"),
+        "replacement for {id} needs the same parent ({:?}); use that parent as delegate.ref, or retry the original milestone and assign a separate repair",
+        s(old, "parent")
+    );
+    ensure!(
         j >= num(&r["task_start"]) as usize
             && matches!(
                 s(other, "state"),
                 "pending" | "running" | "committed" | "question"
             )
-            && ["variant", "alternative", "parent"]
+            && ["variant", "alternative"]
                 .iter()
                 .all(|k| s(old, k) == s(other, k))
             && ["repair_base", "conflict"]
