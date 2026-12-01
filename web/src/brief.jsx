@@ -36,7 +36,7 @@ function AddAgent({api, names, profiles, onAdd, onClose}) {
   </Dialog>;
 }
 
-export function Brief({ setup, report, checking, checkError, cwd, followup, api, agentChoice, onSetup, onCreate, perform, busy }) {
+export function Brief({ setup, report, checking, checkError, cwd, followup, implementation, api, agentChoice, onSetup, onCreate, perform, busy }) {
   const [path, setPath] = useState(() => followup ? runProjectPath(followup) : cwd);
   const [prompt, setPrompt] = useState("");
   const [suggestion, setSuggestion] = useState("");
@@ -134,6 +134,7 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, api,
         attachments: await encodeAttachments(files), path, prompt, original_prompt: original, coordinator: selectedCoordinator, coordinator_settings: coordinatorModels[selectedCoordinator], worker_pool: selectedWorkers.map(({key,...worker}) => worker),
         routing: selectedWorkers.length > 1 ? routing : "manual", token_target: Number(tokens),
         subagents: allowChildren, subagent_limit: allowChildren && !unlimited ? Number(limit) : null,
+        ...(followup && {followup_of:{run:followup.id, candidate:implementation}}),
         initial_files: initialFiles, target, ...(followup && target ? {base_from_target:true} : {}), compare, delivery, destination: delivery === "deploy" ? destination : "", recipe: { checks: [] },
       });
       onCreate(run);

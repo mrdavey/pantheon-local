@@ -704,3 +704,9 @@ button.board-card {width:100%;text-align:left;align-items:stretch;gap:.45rem;pad
 
 .project-inbox-banner { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.6rem 1rem; }
 .project-inbox-banner > div { display:grid; gap:.2rem; flex:1 1 16rem; min-width:0; overflow-wrap:anywhere; }
+
+.run-family { font-size: .85rem; color: var(--muted); }
+.run-family svg { display: inline-block; vertical-align: middle; width: 1em; height: 1em; }
+.run-family a { text-decoration: underline; }
+.run-family ul { padding-inline-start: 1.25rem; }
+.agent-sections { display: flex; flex-wrap: wrap; gap: .25rem; margin-bottom: .75rem; }

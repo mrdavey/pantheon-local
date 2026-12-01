@@ -637,6 +637,9 @@ fn export(h: &Harness) -> Result<()> {
             .cloned())
     })?;
     ensure!(next["repo"]["Head"] == landed_head && next["repo"]["Target"] == "refs/heads/main");
+    ensure!(next["input"]["followup_of"]["run"] == run[0]["id"]);
+    b.xpath("//div[@class='run-family']//a[.='Quote export']")
+        .visible()?;
     // Exercise a real fix on desktop and a no-edit verification on mobile.
     if !h.mobile {
         git(&project, &["switch", "main"])?;
@@ -661,6 +664,14 @@ fn export(h: &Harness) -> Result<()> {
             && verify["input"]["workers"] == run[0]["input"]["workers"]
             && verify["profiles"] == run[0]["profiles"]
     );
+    b.xpath("//div[@class='run-family'][contains(.,'Bug check of')]//a[.='Quote export']")
+        .click()?;
+    h.click("Related runs (2)")?;
+    b.xpath(&format!(
+        "//div[@class='run-family']//a[contains(@href,'{}')]",
+        next["id"].as_str().unwrap()
+    ))
+    .visible()?;
     let path = common::run_path(&verify)?;
     let checked = h.svc.wait_state(&path, "review")?;
     ensure!(checked["candidates"][0]["state"] == "passed");
@@ -914,9 +925,18 @@ fn agent_messages(h: &Harness) -> Result<()> {
     h.proxy.mail(&path, question.clone(), answer.clone());
     h.goto()?;
     h.run_button(goal).click()?;
-    h.b.role("link", "Open Agent messages")
+    h.b.xpath("//section[@aria-label='Agent messages']")
         .contains("Omit next_cursor on the final page.")?;
+    h.b.xpath(&format!(
+        "//section[@aria-label='Agent messages']//a[contains(@href,'message={second}')]"
+    ))
+    .click()?;
+    h.b.label("Message thread")
+        .contains("Omit next_cursor on the final page.")?;
+    h.b.eval("history.back()", vec![])?;
+    h.b.label("Run dashboard").visible()?;
     h.proxy.inject(Once::MailFailure);
+    h.click("Agents")?;
     h.click("Agent messages")?;
     h.b.role("alert", "").contains("Temporarily unavailable")?;
     h.click("Try again")?;
@@ -1088,6 +1108,7 @@ fn blocked_milestone(h: &Harness) -> Result<()> {
             == duration
     );
     h.click("Close dialog")?;
+    h.click("Agents")?;
     h.click("Activity Log")?;
     h.b.label("Activity type").select("recovery")?;
     h.b.label("View recovery for Cannot write Git metadata.")
@@ -1170,6 +1191,7 @@ fn turn_activity(h: &Harness) -> Result<()> {
     ensure!(
         folder_button.attr("title")?.as_str() == Some(folder.canonicalize()?.to_str().unwrap())
     );
+    h.click("Agents")?;
     h.click("Activity Log")?;
     h.proxy.inject(Once::LogFailure);
     h.b.label("View log for Create the run plan").click()?;
@@ -1230,6 +1252,7 @@ fn live_turn_log(h: &Harness) -> Result<()> {
     h.run_button("Quote export").click()?;
     h.svc
         .post(&path, &json!({"kind":"chat","text":"Stream this answer"}))?;
+    h.click("Agents")?;
     h.click("Activity Log")?;
     h.b.label("View log for Stream this answer").click()?;
     let log = h.b.label("Turn log");
@@ -1764,18 +1787,18 @@ fn run_dashboard(h: &Harness) -> Result<()> {
     let b = &h.b;
     let board = b.label("Run dashboard");
     board.contains("Write the open quotes export.")?;
-    b.role("link", "Open Agent messages")
+    b.xpath("//section[@aria-label='Agent messages']")
         .contains("Temporarily unavailable")?;
     let url = b.url()?;
     ensure!(url.contains("tab=dashboard"));
     b.reload()?;
-    b.role("link", "Open Agent messages")
+    b.xpath("//section[@aria-label='Agent messages']")
         .contains("No agent messages yet.")?;
     board.contains("first-coordinator")?;
     board.contains("Settled tokens")?;
     board.contains("Elapsed")?;
     board.contains("Agents working")?;
-    b.role("link", "Open Metrics")
+    b.xpath("//section[@aria-label='Metrics']")
         .contains(&review["tokens"].as_u64().unwrap().to_string())?;
     h.no_overflow()?;
     if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
@@ -1785,12 +1808,41 @@ fn run_dashboard(h: &Harness) -> Result<()> {
             "dashboard-desktop.png"
         }))?;
     }
+    let elapsed = board
+        .xpath(".//dt[.='Elapsed']/following-sibling::dd")
+        .text_content()?;
+    board
+        .xpath(".//a[contains(@href,'milestone=export')]")
+        .click()?;
+    b.role("dialog", "Write the open quotes export.")
+        .visible()?;
+    b.eval("history.back()", vec![])?;
+    board
+        .xpath(".//a[contains(@href,'agent=worker%3Awriter')]")
+        .click()?;
+    b.label("Agent views").visible()?;
+    b.xpath("//div[@class='agent-detail']//h2[.='writer']")
+        .visible()?;
+    b.eval("history.back()", vec![])?;
+    board.xpath(".//a[contains(@href,'turn=')]").click()?;
+    b.label("Turn log").visible()?;
+    b.eval("history.back()", vec![])?;
+    b.role("link", "See all milestones").click()?;
+    b.label("Milestones").visible()?;
+    b.eval("history.back()", vec![])?;
+    b.role("link", "Open Metrics").click()?;
+    ensure!(
+        b.xpath("//dt[.='Elapsed time']/following-sibling::dd")
+            .text_content()?
+            == elapsed
+    );
+    b.eval("history.back()", vec![])?;
     for (name, tab) in [
         ("Metrics", "metrics"),
         ("Milestones", "milestones"),
         ("Agents", "agents"),
-        ("Activity Log", "activity"),
-        ("Agent messages", "messages"),
+        ("Activity Log", "agents&section=activity"),
+        ("Agent messages", "agents&section=messages"),
         ("Coordinator chat", "chat"),
         ("Experiment", "experiment"),
         ("Implementations", "implementations"),
@@ -1807,6 +1859,23 @@ fn run_dashboard(h: &Harness) -> Result<()> {
         board.visible()?;
         ensure!(b.url()? == url);
     }
+    // A second client sends messages while the dashboard remains mounted.
+    for n in 1..=4 {
+        h.svc.post(&path, &json!({"kind":"chat","id":format!("dashboard-{n}"),"text":format!("Dashboard question {n}")}))?;
+    }
+    let history = board.xpath(".//section[@aria-label='Coordinator chat']");
+    history.contains("Dashboard question 4")?;
+    ensure!(b.eval("const list = document.querySelector('.dashboard-card[aria-label=\"Coordinator chat\"] ul'); return list.scrollHeight > list.clientHeight", vec![])? == true);
+    history
+        .xpath(".//a[contains(.,'Dashboard question 2')]")
+        .click()?;
+    b.xpath("//article[@tabindex='-1'][contains(.,'Dashboard question 2')]")
+        .focused()?;
+    b.eval("history.back()", vec![])?;
+    board
+        .xpath(".//a[contains(@href,'detail=files')]")
+        .click()?;
+    b.role("dialog", "Implementation files").visible()?;
     Ok(())
 }
 scenario!(desktop_run_dashboard, mobile_run_dashboard, run_dashboard);
@@ -1956,8 +2025,6 @@ fn runs_navigation(h: &Harness) -> Result<()> {
             "Milestones",
             "Agents",
             "Coordinator chat",
-            "Agent messages",
-            "Activity Log",
             "Metrics",
             "Experiment"
         ]),
@@ -2188,6 +2255,7 @@ fn assignment_map(h: &Harness) -> Result<()> {
         }))?;
     }
     b.label("Recent run activity").absent()?;
+    h.click("Agents")?;
     h.click("Activity Log")?;
     b.label("Activity type").select("coordinator")?;
     b.label("Search activity").fill("nonexistent search")?;
@@ -2224,6 +2292,8 @@ fn run_metrics(h: &Harness) -> Result<()> {
     h.svc.wait_state(&path, "question")?;
     h.goto()?;
     h.run_button("Quote export").click()?;
+    b.xpath("//dt[.='Elapsed']/following-sibling::dd[contains(.,'s') and not(*)]")
+        .visible()?;
     h.proxy.inject(Once::MetricsFailure);
     b.eval(
         r#"const held = new Promise(resolve => { window.releaseMetrics = resolve });
@@ -2692,6 +2762,7 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
             "kanban-desktop.png"
         }))?;
     }
+    h.click("Agents")?;
     h.click("Activity Log")?;
     b.label("Search activity").fill("timing")?;
     b.label("Run activity").contains("Record export timing.")?;

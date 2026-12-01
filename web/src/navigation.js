@@ -33,3 +33,8 @@ export function destination(selection) {
   if (["setup", "inbox", "runs"].includes(selection)) return { page: selection };
   return { page: "run", run: selection };
 }
+
+export function runDestination(run, tab, details = {}) {
+  const section = ["messages", "activity"].includes(tab);
+  return { ...destination(run), tab: section ? "agents" : tab, ...(section && { section: tab }), ...details };
+}

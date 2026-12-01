@@ -1410,3 +1410,98 @@ fn verification_requires_a_landing_and_a_clean_matching_worker_checkout() -> Res
     assert!(s(&r["tasks"][0], "finding").contains("clean checkout"));
     Ok(())
 }
+
+#[test]
+fn a_busy_review_session_keeps_one_attempt_to_correct_a_rejected_decision() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = json!({"id":"review","project":"p","state":"working"});
+    observe(
+        &mut run,
+        "worker-completed",
+        "earlier",
+        "Review the handoff",
+    );
+    let turn = json!({"task":run["observations"][0]["id"]});
+    engine.failed_review(&mut run, &turn, &anyhow::anyhow!("session busy"), true)?;
+    assert!(s(&run, "observer_error").is_empty());
+    let receipt = json!({"text":json!({"actions":[{"id":"note","kind":"assess_failure","ref":"mail-id","text":"Cross-check"}]}).to_string()});
+    let error = experiment::finish_observation(&mut run, &turn, &receipt).unwrap_err();
+    assert!(error.to_string().contains(s(&turn, "task")));
+    engine.failed_review(&mut run, &turn, &error, false)?;
+    assert!(s(&run, "observer_error").is_empty());
+    engine.failed_review(&mut run, &turn, &error, false)?;
+    assert_eq!(run["failure_log"][0]["state"], "needs-attention");
+    assert!(!s(&run, "observer_error").is_empty());
+    Ok(())
+}
+
+#[test]
+fn queued_blocker_recovers_after_an_unrelated_failed_review() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let workspace = committed_project(project.path())?;
+    let base = project::head(workspace)?;
+    let mut run = json!({"id":"preflight","project":"p","state":"working",
+        "tasks":[{"id":"parent","state":"pending"},{"id":"check","parent":"parent","state":"blocked",
+        "workspace":workspace,"base":base,"finding":"a ready milestone needs reviewed files and a validation summary"}]});
+    project::clone_repo(workspace, &engine.integration(&run), &base, "integration")?;
+    observe(
+        &mut run,
+        "worker-completed",
+        "earlier",
+        "An earlier handoff",
+    );
+    assert!(recovery::report_failures(&mut run));
+    let blocker = run["tasks"][1]["failure_observation"].clone();
+    run["observer_error"] = json!("invalid review reference");
+    run["observer_session"] = json!("busy");
+    assert!(recovery::report_failures(&mut run));
+    assert_eq!(run["observations"][0]["id"], blocker);
+    assert!(run["observer_session"].is_null() && run["observer_error"].is_null());
+    run["observer_error"] = json!("another invalid reply");
+    assert!(!recovery::report_failures(&mut run));
+    run["conversation"] = json!([{"id":"request","role":"user","state":"running"}]);
+    run["round"] = json!(1);
+    run["input"]["coordinator"] = json!("coordinator");
+    mailbox::coordinator_message(
+        &mut run,
+        &json!({"id":"chat","role":"chat"}),
+        &json!({"id":"decision","to":["check"],"required":true,"text":"Return the observed build result."}),
+    )?;
+    assert_eq!(
+        run["observations"][0]["chat_guidance"],
+        "Return the observed build result."
+    );
+    assert!(run["observer_error"].is_null());
+    run["observer_error"] = json!("review unavailable");
+    let chat = json!({"reply":"Use the verified dependency check.","review_blocker":blocker});
+    engine.finish_chat(&mut run, "request", &json!({"text":chat.to_string()}));
+    assert!(run["observer_error"].is_null());
+    assert_eq!(run["observations"][0]["chat_guidance"], chat["reply"]);
+    let review = json!({"actions":[{"id":"restart","kind":"retry_milestone","ref":"check","verification_only":true,
+        "text":"Return the checked commit and command results."}]});
+    experiment::finish_observation(
+        &mut run,
+        &json!({"task":blocker,"round":1}),
+        &json!({"text":review.to_string()}),
+    )?;
+    assert_eq!(scheduler::ready_workers(&run), vec![1]);
+    // The scheduler records delivery of the retry instructions when it receives the worker turn.
+    assert_eq!(a(&run["tasks"][1]["notes"]).len(), 1);
+    run["tasks"][1]["delivered"] = json!(1);
+    let receipt = json!({"status":"verified","commit":base,"reviewed_decisions":1,"message":"Locked offline build passed."});
+    engine.save(&mut run, "worker-retry")?;
+    let mut turn = json!({"task":"check","role":"worker"});
+    engine.mail_prepare(
+        &run,
+        &mut turn,
+        &mut json!({"prompt":"Return verification evidence."}),
+        false,
+    )?;
+    assert_eq!(turn["mail_included"], run["tasks"][1]["mail_decisions"]);
+    engine.accept_worker(&mut run, &turn, &json!({"text":receipt.to_string()}))?;
+    assert_eq!(run["tasks"][1]["commit"], base);
+    assert_eq!(scheduler::ready_workers(&run), vec![0]);
+    assert_eq!(run["failure_log"][0]["state"], "reviewed");
+    Ok(())
+}

@@ -22,7 +22,15 @@ request!(RunModel {
     model: String,
     effort: String
 });
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RunOrigin {
+    run: String,
+    candidate: String,
+}
 request!(Start{
+    followup_of:RunOrigin,
     base_from_target:bool,
     coordinator_settings:RunModel,
     worker_pool:Vec<WorkerSlot>, min_workers:u32,
@@ -69,7 +77,7 @@ request!(Metric {
 });
 
 request!(Task{
-    id:String,goal:String,assignment_reason:String,consult:String,worker:String,eligible_workers:Vec<String>,class:String,depends:Vec<String>,paths:Vec<String>,variant:String,
+    verification_only:bool,id:String,goal:String,assignment_reason:String,consult:String,worker:String,eligible_workers:Vec<String>,class:String,depends:Vec<String>,paths:Vec<String>,variant:String,
     parent:String,donors:Vec<String>,round:i64,conflict:String,route:Value,delivered:i64,alternative:String,
     state:String,workspace:String,base:String,commit:String,session:String,question:String,reply:String,
     finding:String,repair_base:String,notes:Vec<String>
@@ -106,7 +114,7 @@ request!(Repair {
     instruction: String,
     read_ids: Vec<String>
 });
-request!(Chat{title:String,reply:String,tasks:Vec<Task>,checks:Vec<Vec<String>>,read_ids:Vec<String>,messages:Vec<Action>});
+request!(Chat{review_blocker:String,title:String,reply:String,tasks:Vec<Task>,checks:Vec<Vec<String>>,read_ids:Vec<String>,messages:Vec<Action>});
 request!(ObservationCase {
     id: String,
     revision: i64,
@@ -121,7 +129,7 @@ request!(ObservationCase {
 });
 request!(Question{id:String,text:String,source:String,tasks:Vec<String>,choices:Vec<String>,
     blocking:bool,answer:String,state:String,revision:i64});
-request!(Action{id:String,kind:String,r#ref:String,replacement:String,text:String,case:ObservationCase,
+request!(Action{verification_only:bool,id:String,kind:String,r#ref:String,replacement:String,text:String,case:ObservationCase,
     question:Question,recipe:Recipe,tasks:Vec<Task>,to:Vec<String>,required:bool});
 request!(Observer{actions:Vec<Action>,read_ids:Vec<String>});
 

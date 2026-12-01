@@ -4,6 +4,7 @@ import { Button } from "./components/ui/button";
 import { NativeSelect, NativeSelectOption } from "./components/ui/native-select";
 import { Disclosure } from "./disclosure";
 import { Markdown } from "./markdown";
+import { RouteLink } from "./route-link";
 import { changeRoute, destination } from "./navigation";
 import { shortSummary } from "./run-summary";
 import { Loading } from "./status";
@@ -42,19 +43,7 @@ function params(path, entries) {
   return query.size ? path + (path.includes("?") ? "&" : "?") + query : path;
 }
 
-function routeHref(values) {
-  return "?" + new URLSearchParams(Object.entries(values).filter(([, value]) => value != null && value !== ""));
-}
 
-function RouteLink({ values, reset = false, replace = false, onNavigate, children, ...props }) {
-  const state = reset ? {} : Object.fromEntries(new URLSearchParams(location.search));
-  return <a {...props} href={routeHref({ ...state, ...values })} onClick={event => {
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-    event.preventDefault();
-    onNavigate?.(event.currentTarget);
-    changeRoute(values, { reset, replace });
-  }}>{children}</a>;
-}
 
 function RecipientDetails({ id, recipients, run, open, onOpenChange }) {
   return <Disclosure title="Delivery details" className="mail-delivery" id={id} open={open} onOpenChange={onOpenChange}>
@@ -63,7 +52,7 @@ function RecipientDetails({ id, recipients, run, open, onOpenChange }) {
         <li key={identity.id}>
           <span><strong>{identityName(identity)}</strong>
             {relay && <small>Via {identityName(relay)}</small>}
-            {turn && <small><RouteLink values={{...destination(run.id), tab:"activity", turn}} reset
+            {turn && <small><RouteLink values={{...destination(run.id), tab:"agents", section:"activity", turn}} reset
               aria-label={`View turn for ${identityName(relay || identity)}`}>View turn</RouteLink></small>}
           </span>
           <span className="mail-receipt" data-state={state}>{receiptLabels[state] || "Delivery unavailable"}{at != null && <> <Time at={at} /></>}</span>
@@ -119,7 +108,7 @@ function Message({ item, run, focused, inThread = false, replaceThread = false, 
           {item.replies ? `${item.replies} ${item.replies === 1 ? "reply" : "replies"}` : "View thread"}
         </RouteLink>
       )}
-      {source && <RouteLink className="mail-source" values={{...destination(run.id), tab:"activity", turn:source.id}} reset>Source turn</RouteLink>}
+      {source && <RouteLink className="mail-source" values={{...destination(run.id), tab:"agents", section:"activity", turn:source.id}} reset>Source turn</RouteLink>}
       {status && <span className="mail-receipt" data-state={recipients[0].state}>{status}</span>}
     </div>
     {recipients.length > 0 && <RecipientDetails id={deliveryId} {...{recipients, run}} open={showRecipients} onOpenChange={setShowRecipients} />}

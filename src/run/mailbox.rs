@@ -238,7 +238,7 @@ pub(super) fn coordinator_message(r: &mut Value, turn: &Value, action: &Value) -
     );
     if required {
         for i in indexes {
-            require(&mut r["tasks"][i], &id);
+            require(r, i, &id, turn, text);
         }
     }
     Ok(())
@@ -317,9 +317,16 @@ pub(super) fn review_handoff(task: &mut Value, turn: &Value, outcome: &Value) ->
     Ok(false)
 }
 
-fn require(task: &mut Value, id: &str) {
+fn require(r: &mut Value, i: usize, id: &str, turn: &Value, text: &str) {
+    let task = &mut r["tasks"][i];
     task["mail_required"] = json!(num(&task["mail_required"]).saturating_add(1));
     push(&mut task["mail_decisions"], json!(id));
+    if turn["role"] == "chat"
+        && task["state"] == "blocked"
+        && let Some(blocker) = task["failure_observation"].as_str().map(str::to_owned)
+    {
+        recovery::guide_blocker(r, &blocker, text);
+    }
 }
 
 pub(super) fn expire_waits(r: &mut Value, now: i64) -> bool {
@@ -1330,9 +1337,8 @@ impl Engine {
                         continue;
                     };
                     let i = index(&r["tasks"], task_id)?;
-                    let task = &mut r["tasks"][i];
                     if required {
-                        require(task, &id);
+                        require(&mut r, i, &id, &turn, text);
                     }
                     if let Some(parent) = &parent {
                         apply_reply(&mut r, i, parent, &who, text);

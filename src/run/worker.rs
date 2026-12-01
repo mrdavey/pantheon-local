@@ -238,7 +238,7 @@ impl Engine {
                 ("notes", notes),
             ],
         );
-        if r["input"]["verification_of"].is_object() {
+        if t["verification_only"] == true || r["input"]["verification_of"].is_object() {
             prompt += "\nFor a verification milestone that needs no edits, return status \"verified\" with the checked HEAD in commit and the exact checks and observed outcomes in message. Changes and merge repairs require the normal commit handoff.";
         }
         if !delegated.is_empty() {
@@ -305,10 +305,10 @@ impl Engine {
         let conflict = s(t, "conflict");
         let sha = if verified {
             ensure!(
-                r["input"]["verification_of"].is_object()
+                (t["verification_only"] == true || r["input"]["verification_of"].is_object())
                     && conflict.is_empty()
                     && a(&t["donors"]).is_empty(),
-                "only ordinary correctness checks can finish without changes"
+                "only designated verification milestones or correctness checks can finish without changes"
             );
             ensure!(
                 !s(t, "finding").trim().is_empty(),

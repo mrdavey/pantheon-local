@@ -52,7 +52,7 @@ Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’
 
 ![Team dialog with Hermes coordinating two Codex workers, each with its own model, thinking effort, and Settings button](docs/screenshots/worker-pool.png)
 
-Runs open on **Dashboard**. See active milestones, settled tokens, elapsed time and recent messages. Select a card to open its tab.
+Runs open on **Dashboard**. See active milestones, settled tokens, elapsed time and recent messages. Scroll a list to **See all**, or select a row to open that entry. Dashboard and Metrics share the run clock.
 
 ![Quote-export dashboard showing milestone progress, settled tokens, elapsed time, working agents, and recent activity](docs/screenshots/run-dashboard.png)
 
@@ -90,7 +90,7 @@ In this **Experiment**, the candidate with the most relevant hits exceeds the 5 
 
 ## What runs where
 
-Use the working folder link in **Run settings → Workspace** to open the selected project directory. Once a build passes, the dashboard links to **Implementations**. The latest landed build appears first with a **Landed** badge. **Start new run** opens a blank brief for its folder and branch. **Find and fix bugs** starts a correctness run with the original swarm. Select **View details** to browse that build’s committed files, or **View final milestone** for its assignment. **Milestones** offers table, map, and Kanban views. Select a row to open its details, follow a dependency to its milestone, or sort by completion time. Use **Add task** or **Coordinator chat** to propose more work. **Agents** lists the run’s coordinator, workers and reported subagents. Open one to inspect live or saved output and raw logs. **Activity Log** lets you search across turns. **Metrics** shows the number of agents currently working, elapsed time, tokens and estimated costs by agent and model. Each agent uses its own tools, permissions and provider account. Hosted providers receive the context their CLIs send. Use trusted projects and scripts. [Architecture and adapter contract](docs/architecture.md)
+Use the working folder link in **Run settings → Workspace** to open the selected project directory. Once a build passes, the dashboard links to **Implementations**. The latest landed build appears first with a **Landed** badge. **Start new run** opens a blank brief for its folder and branch. **Find and fix bugs** starts a correctness run with the original swarm. Both follow-ups link to their source run. Open **Related runs** on the source to see its follow-ups. Select **View details** to browse that build’s committed files, or **View final milestone** for its assignment. **Milestones** offers table, map, and Kanban views. Select a row to open its details, follow a dependency to its milestone, or sort by completion time. Use **Add task** or **Coordinator chat** to propose more work. **Agents** lists the run’s coordinator, workers and reported subagents. Open one to inspect live or saved output and raw logs. Under **Agents**, use **Agent messages** for conversations or **Activity Log** to search across turns. **Metrics** shows the number of agents currently working, elapsed time, tokens and estimated costs by agent and model. Each agent uses its own tools, permissions and provider account. Hosted providers receive the context their CLIs send. Use trusted projects and scripts. [Architecture and adapter contract](docs/architecture.md)
 
 ## Contribute
 

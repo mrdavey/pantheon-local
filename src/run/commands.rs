@@ -273,7 +273,7 @@ impl Engine {
         let dir = self.coordinator_dir(r)?;
         let milestones = a(&r["tasks"])
             .iter()
-            .map(|t| json!({"id":t["id"],"goal":t["goal"],"worker":t["worker"],"state":t["state"],"finding":t["finding"],"commit":t["commit"],"depends":t["depends"],"route":t["route"]}))
+            .map(|t| json!({"id":t["id"],"goal":t["goal"],"worker":t["worker"],"state":t["state"],"finding":t["finding"],"blocker":t["failure_observation"],"commit":t["commit"],"depends":t["depends"],"route":t["route"]}))
             .collect::<Vec<_>>();
         let candidates = a(&r["candidates"])
             .iter()
@@ -323,7 +323,7 @@ impl Engine {
         )?;
         writeln!(
             prompt,
-            "If the developer asks you to send a decision to workers, include messages with an id, to (current milestone IDs), text, and an optional required flag. Set required for a decision that must be reviewed before handoff."
+            "If the developer asks you to send a decision to workers, include messages with an id, to (current milestone IDs), text, and an optional required flag. Set required for a decision that must be reviewed before handoff. When the developer asks to fix a blocked milestone, return review_blocker with its current blocker ID and explain your diagnosis and proposed next step in reply. This queues the evidence for recovery review. Sending mail alone cannot restart a blocked worker."
         )?;
         if msg["handoff"].is_object() {
             writeln!(
@@ -443,6 +443,14 @@ impl Engine {
                         json!(format!("The proposed milestones could not be added: {e}"))
                 }
             }
+        }
+        if let Some(blocker) = data["review_blocker"].as_str().filter(|id| !id.is_empty())
+            && !recovery::guide_blocker(r, blocker, s(&data, "reply"))
+            && !r["conversation"][i]["handoff"].is_object()
+        {
+            reply["error"] = json!(
+                "The blocker is no longer queued for review. Check its current milestone status."
+            );
         }
         super::experiment::return_handoff(r, i, s(&data, "reply"));
         push(&mut r["conversation"], reply)

@@ -368,7 +368,7 @@ impl Engine {
                                 self.save_with_cases(&mut next, "coordinator-observed", &cases)
                             });
                         if let Err(e) = result {
-                            return self.failed_review(r, &turn, &e);
+                            return self.failed_review(r, &turn, &e, !s(&res, "error").is_empty());
                         }
                         *r = next;
                         return Ok(());
@@ -520,7 +520,7 @@ impl Engine {
             let revision = r["revision"].clone();
             return match self.agent_turn(r, "observe", &id, req) {
                 Err(e) if r["revision"] == revision => {
-                    self.failed_review(r, &json!({"task":id}), &e)
+                    self.failed_review(r, &json!({"task":id}), &e, true)
                 }
                 result => result,
             };
@@ -594,7 +594,13 @@ impl Engine {
             Phase::Planning | Phase::Repairing | Phase::Budget => Ok(()),
         }
     }
-    fn failed_review(&self, r: &mut Value, turn: &Value, error: &anyhow::Error) -> Result<()> {
+    pub(super) fn failed_review(
+        &self,
+        r: &mut Value,
+        turn: &Value,
+        error: &anyhow::Error,
+        execution_failed: bool,
+    ) -> Result<()> {
         let reason = format!("{error:#}");
         let existing = s(r, "review_failure_id").to_owned();
         let issue_id = if existing.is_empty() {
@@ -606,7 +612,20 @@ impl Engine {
         } else {
             existing
         };
-        if r["review_feedback"].is_null() {
+        // An unavailable session and a rejected decision need different corrections.
+        // Allow one decision correction after the fresh session actually returns a reply.
+        let report = index(&r["failure_log"], &issue_id)?;
+        if r["review_feedback"].is_null()
+            || (!execution_failed
+                && r["failure_log"][report]["retried_execution"] == true
+                && r["failure_log"][report]["retried_decision"] != true)
+        {
+            let retry = if execution_failed {
+                "retried_execution"
+            } else {
+                "retried_decision"
+            };
+            r["failure_log"][report][retry] = json!(true);
             failure_log::decision(
                 r,
                 &issue_id,

@@ -46,3 +46,7 @@ Keep coordinator follow-ups durable and ordered. Confirm live Codex input agains
 Configure workspace edits for worker turns across built-in adapters. Keep the reviewed-file handoff available for merge repairs when Git metadata is protected. Preserve both assigned parents and the original clean auto-merges.
 
 Use private, short-lived temp directories for evaluator and preview sockets. Recheck infrastructure failures against the pinned candidate and the active suite. Keep earlier evaluation logs.
+
+Keep Dashboard and Metrics on the shared elapsed-time display. Link dashboard rows to URL-backed entries and keep roster, messages and activity under Agents. Preserve parent run and candidate IDs for implementation follow-ups.
+
+Evidence-only assignments use an explicit verification receipt at the clean assigned base. Keep retries bounded per blocker and tie coordinator chat recovery guidance to the pending failure observation.

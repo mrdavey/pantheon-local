@@ -60,12 +60,35 @@ pub(super) fn report_failures(r: &mut Value) -> bool {
         })
         .cloned()
         .collect::<Vec<_>>();
-    let changed = !reports.is_empty() || !pending.is_empty();
+    // A worker can block while an unrelated review is in flight. Its failure was
+    // already reported before the review failed, including on older daemons.
+    let wake = if !s(r, "observer_error").is_empty() {
+        a(&r["observations"]).iter().position(|ob| {
+            ob["kind"] == "worker-blocked"
+                && ob["woke_review"] != true
+                && find(&r["failure_log"], s(ob, "id"))
+                    .is_some_and(|i| r["failure_log"][i]["state"] == "awaiting-review")
+                && find(&r["tasks"], s(ob, "ref")).is_some_and(|i| {
+                    r["tasks"][i]["state"] == "blocked"
+                        && r["tasks"][i]["failure_observation"] == ob["id"]
+                })
+        })
+    } else {
+        None
+    };
+    if let Some(index) = wake {
+        let observations = r["observations"].as_array_mut().unwrap();
+        let mut blocker = observations.remove(index);
+        blocker["woke_review"] = json!(true);
+        observations.insert(0, blocker);
+    }
+    let changed = !reports.is_empty() || !pending.is_empty() || wake.is_some();
     for observation in pending {
         failure_log::record(r, &observation);
     }
     if changed && !s(r, "observer_error").is_empty() {
         r["review_feedback"] = r["observer_error"].take();
+        r["observer_session"] = Value::Null;
     }
     for (kind, id, detail) in reports {
         if kind == "candidate-failed"
@@ -86,6 +109,27 @@ pub(super) fn report_failures(r: &mut Value) -> bool {
         }
     }
     changed
+}
+
+/// Attach interactive guidance to the still-current failure. The reviewer owns the retry decision.
+pub(super) fn guide_blocker(r: &mut Value, blocker: &str, guidance: &str) -> bool {
+    let Some(idx) = find(&r["observations"], blocker) else {
+        return false;
+    };
+    let ob = &r["observations"][idx];
+    if ob["kind"] != "worker-blocked"
+        || !find(&r["tasks"], s(ob, "ref")).is_some_and(|j| {
+            r["tasks"][j]["state"] == "blocked" && r["tasks"][j]["failure_observation"] == blocker
+        })
+    {
+        return false;
+    }
+    r["observations"][idx]["chat_guidance"] = json!(guidance);
+    if !s(r, "observer_error").is_empty() {
+        r["review_feedback"] = r["observer_error"].take();
+        r["observer_session"] = Value::Null;
+    }
+    true
 }
 
 pub(super) fn recover(r: &mut Value, action: &Value, batch: &[Value]) -> Result<()> {
@@ -135,7 +179,16 @@ pub(super) fn recover(r: &mut Value, action: &Value, batch: &[Value]) -> Result<
             num(&old["automatic_retries"]) < 2,
             "retry limit reached; replace the milestone or ask the developer"
         );
+        if action["verification_only"] == true {
+            ensure!(
+                conflict.is_empty() && a(&old["donors"]).is_empty(),
+                "merge work requires a commit"
+            );
+        }
         let t = &mut r["tasks"][i];
+        if action["verification_only"] == true {
+            t["verification_only"] = json!(true);
+        }
         t["reported_failure"] = json!(false);
         t["automatic_retries"] = json!(num(&t["automatic_retries"]) + 1);
         push(

@@ -4,6 +4,7 @@ import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { NativeSelect, NativeSelectOption } from "./components/ui/native-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./components/ui/table";
+import { RunFamily } from "./run-family";
 import { FilterChips } from "./filter-chips";
 import { runProjectPath, runTitle } from "./run-summary";
 import { runStatus, Status, statusLabel } from "./status";
@@ -161,6 +162,7 @@ export function RunsIndex({ runs, navigate, route }) {
                       .filter(Boolean)
                       .join(" · ")}
                   </small>
+                  <RunFamily run={row.run} runs={runs} compact/>
                 </TableCell>
                 <TableCell>
                   <Status run={row.run} state={row.run.state} />

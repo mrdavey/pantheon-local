@@ -11,7 +11,8 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
 import { WorkbenchHeader, RunFooter } from "./workbench-shell";
 import { LayoutDashboard, PackageCheck, ListTree, Activity, ChartNoAxesCombined, FlaskConical, MessageSquare, MessagesSquare, Users, Play, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { changeRoute, useRoute, destination } from "./navigation";
+import { changeRoute, useRoute, destination, runDestination } from "./navigation";
+import { RunFamily } from "./run-family";
 import { RunsIndex } from "./runs-index";
 import { RunDashboard } from "./run-dashboard";
 import { ActivityLog } from "./activity-log";
@@ -186,15 +187,17 @@ function successful(run) {
   const ordered = new Set([...(run.landed_implementation_ids || []), ...(run.implementation_ids || [])]);
   return Array.from(ordered, id => byId.get(id)).filter(Boolean);
 }
-function RunView({ projectIssues, run, send, perform, busy, openRun, openInbox, settings, route, verifyImplementation, connected }) {
+function RunView({ runs, projectIssues, run, send, perform, busy, openRun, openInbox, settings, route, verifyImplementation, connected }) {
   const tabs = {dashboard:"dashboard",milestones:"work",agents:"agents",chat:"chat",messages:"messages",activity:"activity",metrics:"metrics",experiment:"experiment"};
   const implementations = successful(run);
   if (implementations.length) tabs.implementations = "implementations";
   useEffect(() => {
     if (!Object.hasOwn(tabs, route.tab)) changeRoute({tab: "dashboard"}, {replace:true});
   }, [run.id, route.tab, implementations.length]);
-  const view = Object.hasOwn(tabs, route.tab) ? tabs[route.tab] : "dashboard";
-  const setTab = (next, extra = {}, options) => changeRoute({...destination(run.id), tab: next === "work" ? "milestones" : next, ...extra}, {reset:true, ...options});
+  const agentsView = ["agents", "messages", "activity"].includes(route.tab);
+  const view = route.tab === "agents" && ["messages", "activity"].includes(route.section)
+    ? route.section : Object.hasOwn(tabs, route.tab) ? tabs[route.tab] : "dashboard";
+  const setTab = (next, extra = {}, options) => changeRoute(runDestination(run.id, next === "work" ? "milestones" : next, extra), {reset:true, ...options});
   const [experimentOpened, setExperimentOpened] = useState(view === "experiment");
   const lastView = useRef(null);
   const selectedTask = view === "work" ? route.milestone : null;
@@ -224,6 +227,7 @@ function RunView({ projectIssues, run, send, perform, busy, openRun, openInbox, 
         <Button variant="outline" className="text-button project-label" title={projectPath} aria-label="Open project folder" disabled={busy}
           onClick={() => perform(() => api("/runs/" + run.id + "/open-folder", {}), "Opening folder…")}><Icon name="folder" />{projectPath.split("/").filter(Boolean).at(-1) || projectPath}</Button>
         {settings}
+        <RunFamily run={run} runs={runs}/>
       </div>
     </header>
     {projectIssues.length > 0 && <div className="notice project-inbox-banner" role="status">
@@ -235,13 +239,15 @@ function RunView({ projectIssues, run, send, perform, busy, openRun, openInbox, 
       <Button variant="outline" aria-pressed={view === "dashboard"} onClick={() => setTab("dashboard")}><LayoutDashboard/>Dashboard</Button>
       {implementations.length > 0 && <Button variant="outline" aria-pressed={view === "implementations"} onClick={() => setTab("implementations")}><PackageCheck/>Implementations</Button>}
       <Button variant="outline" aria-pressed={view === "work"} onClick={() => setTab("work")}><ListTree/>Milestones</Button>
-      <Button variant="outline" aria-pressed={view === "agents"} onClick={() => setTab("agents")}><Users/>Agents</Button>
+      <Button variant="outline" aria-pressed={agentsView} onClick={() => setTab("agents")}><Users/>Agents</Button>
       <Button variant="outline" aria-label="Coordinator chat tab" aria-pressed={view === "chat"} onClick={expandChat}><MessageSquare/>Coordinator chat</Button>
-      <Button variant="outline" aria-pressed={view === "messages"} onClick={() => openMessages()}><MessagesSquare/>Agent messages</Button>
-      <Button variant="outline" aria-pressed={view === "activity"} onClick={openActivity}><Activity/>Activity Log</Button>
       <Button variant="outline" aria-pressed={view === "metrics"} onClick={() => setTab("metrics")}><ChartNoAxesCombined/>Metrics</Button>
       <Button variant="outline" aria-pressed={view === "experiment"} onClick={showExperiment}><FlaskConical/>Experiment</Button>
     </nav>
+    {agentsView && <nav className="agent-sections" aria-label="Agent views">
+      {[["agents", "Roster", Users], ["messages", "Agent messages", MessagesSquare], ["activity", "Activity Log", Activity]].map(([tab, title, Icon]) =>
+        <Button key={tab} variant={view === tab ? "secondary" : "ghost"} aria-pressed={view === tab} onClick={() => setTab(tab)}><Icon/>{title}</Button>)}
+    </nav>}
     <Conversation {...{ run, act, busy, api, chatRequest, openMilestone }} onOpenActivity={openActivity} expanded={view === "chat"} replyId={route.reply} onExpand={expandChat} onDock={() => lastView.current ? changeRoute(lastView.current, {reset:true}) : setTab("dashboard")} />
     <div hidden={view !== "work"}>
     {run.detail && !landed && <div className="notice" role="status"><Markdown>{run.detail}</Markdown></div>}
@@ -252,7 +258,7 @@ function RunView({ projectIssues, run, send, perform, busy, openRun, openInbox, 
       {implementations.map(candidate => <Candidate key={candidate.id} name={implementationLabel(candidate)} landed={run.landed_implementation_ids?.includes(candidate.id)}
         {...{route,candidate,run,act,busy,explain,openMilestone,verifyImplementation}} />)}
     </section>}
-    {view === "dashboard" && <RunDashboard key={run.id} {...{run, api, implementations}} navigate={tab => tab === "chat" ? expandChat() : setTab(tab)} />}
+    {view === "dashboard" && <RunDashboard key={run.id} {...{run, api, implementations}} onOpenChat={() => { lastView.current = route; }} />}
     {view === "metrics" && <Metrics key={run.id} run={run} api={api} />}
     {view === "agents" && <RunAgents key={run.id} {...{run, route, api, openMilestone, openMessages}} />}
     {view === "messages" && <Suspense fallback={<Loading>Loading messages…</Loading>}><AgentMessages {...{run, route, api, connected}} /></Suspense>}
@@ -520,11 +526,11 @@ function App() {
       {setup && selection === "" && route.from && !followup && <section><h1>Implementation unavailable</h1>
         <Button onClick={() => navigate("runs")}>Back to runs</Button></section>}
       {setup && !(selection === "" && route.from && !followup) && <div hidden={selection !== ""}>
-        <Brief key={followup ? followup.id + "/" + route.implementation : draftVersion} followup={followup} setup={setup} {...{ api, report, checking, checkError }} cwd={sessionStorage.getItem(cwdKey) || setup.cwd || ""} agentChoice={agentChoice} onSetup={() => navigate("setup")} {...{ onCreate, perform, busy }} />
+        <Brief key={followup ? followup.id + "/" + route.implementation : draftVersion} followup={followup} implementation={route.implementation} setup={setup} {...{ api, report, checking, checkError }} cwd={sessionStorage.getItem(cwdKey) || setup.cwd || ""} agentChoice={agentChoice} onSetup={() => navigate("setup")} {...{ onCreate, perform, busy }} />
       </div>}
       {selection === "runs" && setup && <RunsIndex {...{runs,navigate,route}}/>}
       {setup && route.page === "run" && !current && <section><h1>Run unavailable</h1><Button onClick={()=>navigate(runs.length ? "runs" : "")}>Back to runs</Button></section>}
-      {current ? <RunView route={route} key={current.id} run={current} verifyImplementation={verifyImplementation} connected={!connectionError} settings={settingsButton(current)} openRun={navigate} projectIssues={projectIssues} openInbox={() => changeRoute({page:"inbox", project:current.project || current.id}, {reset:true})} {...{ send, perform, busy }} /> :
+      {current ? <RunView runs={runs} route={route} key={current.id} run={current} verifyImplementation={verifyImplementation} connected={!connectionError} settings={settingsButton(current)} openRun={navigate} projectIssues={projectIssues} openInbox={() => changeRoute({page:"inbox", project:current.project || current.id}, {reset:true})} {...{ send, perform, busy }} /> :
         selection === "inbox" ? <Inbox runs={runs} act={send} open={navigate} busy={busy} /> :
         selection === "setup" ? <AgentSetup api={api} {...{ report, checking }} error={checkError} refresh={refreshAgents} saveModel={updateModel} onContinue={useAgent} /> :
         null}

@@ -536,6 +536,13 @@ impl Engine {
             profiles,
             notices,
         } = team;
+        if let Some(origin) = input.get("followup_of").filter(|v| !v.is_null()) {
+            let source = experiment::public(self.store.get(s(origin, "run"))?);
+            ensure!(
+                a(&source["landed_implementation_ids"]).contains(&origin["candidate"]),
+                "choose a landed implementation for the follow-up"
+            );
+        }
         let attachments = crate::attachments::unpack(&mut input)?;
         let mode = s(&input, "routing");
         let approved = ["checks", "cases"]

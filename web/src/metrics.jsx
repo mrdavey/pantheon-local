@@ -1,6 +1,6 @@
 import {useRoute, changeRoute} from "./navigation";
 import { Disclosure } from "./disclosure";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { Input } from "./components/ui/input";
 import { Button } from "./components/ui/button";
@@ -8,6 +8,7 @@ import { Label } from "./components/ui/label";
 import { NativeSelect, NativeSelectOption } from "./components/ui/native-select";
 import { Table, TableHead, TableHeader, TableRow, TableBody, TableCell } from "./components/ui/table";
 import { Loading } from "./status";
+import { useRunMetrics } from "./run-metrics-data";
 import { formatDuration } from "./duration";
 import "./metrics.css";
 
@@ -399,10 +400,7 @@ function ShareChart({ groups, field }) {
   );
 }
 export function Metrics({ run, api }) {
-  const [data, setData] = useState(null),
-    [error, setError] = useState(""),
-    [paused, setPaused] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const [paused, setPaused] = useState(false);
   const route = useRoute();
   const agent = route.agent || "", model = route.model || "", role = route.role || "";
   const range = ["15","60","1440"].includes(route.range) ? route.range : "all";
@@ -417,41 +415,7 @@ export function Metrics({ run, api }) {
   const [fetching, setFetching] = useState(false),
     [lookupMessage, setLookupMessage] = useState("");
   const pricingBusy = run.turns?.some((t) => t.role === "pricing" && t.state === "running");
-  const terminal =
-    ["landed", "stopped"].includes(run.state) && !run.turns?.some((t) => t.state === "running");
-  const turnCount = run.turns?.length || 0;
-  const working = run.turns?.some((t) => t.state === "running") || false;
-  const cache = useRef({ merged: new Map(), cursor: 0 });
-  useEffect(() => {
-    if (paused) return;
-    const controller = new AbortController();
-    const store = cache.current;
-    if (store.pricing !== run.pricing_revision) {
-      store.pricing = run.pricing_revision;
-      store.cursor = 0;
-      store.merged.clear();
-    }
-    let timer;
-    async function update() {
-      try {
-        const reply = await api(`/runs/${run.id}/metrics?from=${store.cursor}`, undefined, controller.signal);
-        if (controller.signal.aborted) return;
-        for (const turn of reply.turns) store.merged.set(turn.id, turn);
-        store.cursor = reply.next;
-        setData({ turns: [...store.merged.values()], now: Date.now() });
-        setError("");
-      } catch (e) {
-        if (!controller.signal.aborted) setError(e.message);
-      }
-      if (working && !controller.signal.aborted) timer = setTimeout(update, 2500);
-    }
-    update();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [api, run.id, paused, terminal, retry, turnCount, working, run.state, run.pricing_revision]);
-  const turns = data?.turns || [];
+  const { data, error, terminal, turns, bounds, retryMetrics } = useRunMetrics(run, api, paused);
   const workingAgents = turns.filter(turn => turn.state === "running").length;
   const team = [...new Set([run.input.coordinator, ...run.input.workers])].filter(Boolean);
   const roster = team
@@ -466,44 +430,16 @@ export function Metrics({ run, api }) {
     });
   const allAgents = [...turns, ...roster];
   const window = useMemo(() => {
-    let first = Date.parse(run.started) || Infinity,
-      last = 0;
-    for (const t of turns) {
-      if (t.role === "pricing") continue;
-      if (t.started) {
-        first = Math.min(first, t.started);
-        last = Math.max(last, t.started);
-      }
-      if (t.samples.length) {
-        first = Math.min(first, t.samples[0].at);
-        last = Math.max(last, t.samples.at(-1).at);
-      }
-    }
-    const live =
-      !terminal &&
-      (run.turns?.some((t) => t.state === "running" && t.role !== "pricing") ||
-        (["planning", "working", "evaluating", "repairing"].includes(run.state) &&
-          !run.tasks?.some((t) => t.state === "blocked")));
-    const endedAt =
-      run.state === "landed"
-        ? Date.parse(run.selection?.landed_at)
-        : run.state === "stopped"
-          ? Date.parse(run.stopped_at)
-          : null;
-    const end = live
-      ? data?.now || Date.now()
-      : endedAt || Math.max(last, Number.isFinite(first) ? first : 0);
-    first = Math.min(first, end);
+    const { first, end } = bounds;
     const start = range === "all" ? first : Math.max(first, end - Number(range) * 60000);
     const intersects = selection && selection[0] < end && selection[1] > first;
     return {
       first,
       last: end,
-      elapsed: end - first,
       start: intersects ? Math.max(first, selection[0]) : start,
       end: intersects ? Math.min(end, selection[1]) : end,
     };
-  }, [data, range, terminal, turns, run, selection]);
+  }, [bounds, range, selection]);
   const summary = useMemo(
     () => summarize(turns, { agent, model, role }, window.start, window.end),
     [turns, agent, model, role, window],
@@ -537,8 +473,7 @@ export function Metrics({ run, api }) {
             variant="outline"
             onClick={() => {
               setPaused(false);
-              setError("");
-              setRetry((n) => n + 1);
+              retryMetrics();
             }}
           >
             Retry metrics
@@ -584,7 +519,7 @@ export function Metrics({ run, api }) {
               ["Estimated cost (USD)", format(summary.total.usd, "usd")],
               ["Agent turns", summary.turns],
               ["Agents working", workingAgents],
-              ["Elapsed time", formatDuration(window.elapsed)],
+              ["Elapsed time", formatDuration(bounds.end - bounds.first)],
             ].map(([label, value]) => (
               <div key={label} title={label === "Agents working" ? "Active agent instances across this run" : undefined}>
                 <dt>{label}</dt>

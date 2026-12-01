@@ -1,105 +1,142 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Activity, ArrowUpRight, ChartNoAxesCombined, FlaskConical, ListTree, MessageSquare, MessagesSquare, PackageCheck, Users } from "lucide-react";
+import { Button } from "./components/ui/button";
 import { Card } from "./components/ui/card";
 import { Progress } from "./components/ui/progress";
 import { activityRoles } from "./activity-log";
-import { formatDuration } from "./duration";
 import { implementationLabel } from "./implementation";
-import { destination } from "./navigation";
+import { runDestination } from "./navigation";
+import { RouteLink } from "./route-link";
+import { useRunMetrics } from "./run-metrics-data";
+import { formatDuration } from "./duration";
 import { shortSummary } from "./run-summary";
 import { coordinatorStatus, Loading, Status } from "./status";
 import "./run-dashboard.css";
 
-function DashboardCard({ run, navigate, tab, title, icon: Icon, children }) {
-  const href = "?" + new URLSearchParams({ ...destination(run.id), tab });
-  return <Card asChild><a className="dashboard-card" href={href} aria-label={`Open ${title}`} onClick={event => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    navigate(tab);
-  }}>
-    <h2><Icon aria-hidden="true"/>{title}<ArrowUpRight aria-hidden="true"/></h2>
+function DashboardCard({ run, tab, title, icon: Icon, children, onNavigate }) {
+  return <Card asChild><section className="dashboard-card" aria-label={title}>
+    <h2><RouteLink reset values={runDestination(run.id, tab)} aria-label={`Open ${title}`} onNavigate={onNavigate}>
+      <Icon aria-hidden="true"/>{title}<ArrowUpRight aria-hidden="true"/>
+    </RouteLink></h2>
     {children}
-  </a></Card>;
+  </section></Card>;
 }
 
-function RecentFeed({ api, path, revision, field, empty, render }) {
+function Entries({ run, tab, rows, title, onNavigate }) {
+  if (!rows.length) return null;
+  const target = runDestination(run.id, tab);
+  return <ul className="dashboard-entries">
+    {rows.slice(0, 20).map(({ id, details, text, by, state }) => <li key={id}>
+      <RouteLink reset values={{...target, ...details}} onNavigate={onNavigate}>
+        <span>{by && <small>{by}</small>}{text}</span>{state && <Status state={state}/>}
+      </RouteLink>
+    </li>)}
+    <li><RouteLink reset values={target} onNavigate={onNavigate} aria-label={`See all ${title}`}>See all <ArrowUpRight aria-hidden="true"/></RouteLink></li>
+  </ul>;
+}
+
+function RecentFeed({ api, path, revision, field, empty, toRow, ...list }) {
   const [page, setPage] = useState(null);
   const [error, setError] = useState("");
+  const refresh = useRef(null);
   useEffect(() => {
     const controller = new AbortController();
-    api(path, undefined, controller.signal).then(result => {
-      if (!controller.signal.aborted) { setPage(result[field]); setError(""); }
-    }).catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
-    return () => controller.abort();
-  }, [api, path, revision, field]);
-  if (error) return <p role="status">{error}</p>;
+    let loading = false;
+    let dirty = false;
+    refresh.current = async () => {
+      // Finish the in-flight page even when run events arrive faster than the feed.
+      if (loading) { dirty = true; return; }
+      loading = true;
+      do {
+        dirty = false;
+        try {
+          const result = await api(path, undefined, controller.signal);
+          if (!controller.signal.aborted) { setPage(result[field]); setError(""); }
+        } catch (problem) {
+          if (!controller.signal.aborted) setError(problem.message);
+        }
+      } while (dirty && !controller.signal.aborted);
+      loading = false;
+    };
+    return () => { controller.abort(); refresh.current = null; };
+  }, [api, path, field]);
+  useEffect(() => { refresh.current?.(); }, [api, path, field, revision]);
+  if (error) return <p role="status">{error} <Button size="sm" variant="outline" onClick={() => refresh.current?.()}>Try again</Button></p>;
   if (!page) return <Loading>Loading recent entries…</Loading>;
-  return page.length ? <ul>{page.slice(0, 3).map(render)}</ul> : <p>{empty}</p>;
+  return page.length ? <Entries {...list} rows={page.map(toRow)}/> : <p>{empty}</p>;
 }
 
-function Elapsed({ run }) {
-  const start = Date.parse(run.started);
-  const terminal = ["landed", "stopped"].includes(run.state);
-  const end = Date.parse(run.state === "landed" ? run.selection?.landed_at : run.stopped_at);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (terminal) return;
-    const interval = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, [terminal]);
-  const elapsed = (terminal ? end : now) - start;
-  return Number.isFinite(elapsed) ? formatDuration(elapsed) : "—";
+function Elapsed({ run, api }) {
+  const { data, error, bounds, retryMetrics } = useRunMetrics(run, api);
+  if (error) return <Button size="sm" variant="outline" onClick={retryMetrics} title={error}>Retry timing</Button>;
+  if (!data) return <Loading>Loading timing…</Loading>;
+  return formatDuration(bounds.end - bounds.first);
 }
 
 const priority = { running: 0, blocked: 1, question: 1, interrupted: 1, pending: 2, committed: 3 };
 
-export function RunDashboard({ run, api, implementations, navigate }) {
-  const card = { run, navigate };
+export function RunDashboard({ run, api, implementations, onOpenChat }) {
   const path = "/runs/" + run.id;
   const tasks = (run.tasks || []).slice(run.task_start || 0).filter(t => !["superseded", "abandoned"].includes(t.state));
   const finished = tasks.filter(t => t.state === "committed").length;
   const current = [...tasks].sort((a, b) => (priority[a.state] ?? 2) - (priority[b.state] ?? 2) ||
-    (b.completed_at || 0) - (a.completed_at || 0)).slice(0, 3);
+    (b.completed_at || 0) - (a.completed_at || 0));
   const active = (run.turns || []).filter(t => t.state === "running" && !["eval", "release"].includes(t.role));
-  const chat = (run.conversation || []).filter(m => m.text).slice(-2).reverse();
+  const chat = (run.conversation || []).filter(m => m.text).reverse();
   const candidates = (run.candidates || []).filter(c => (c.round || 1) === (run.round || 1));
+  const agents = [];
+  for (const [role, names] of [
+    ["coordinator", [run.input.coordinator, ...active.filter(t => t.role !== "worker").map(t => t.agent)]],
+    ["worker", [...run.input.workers, ...active.filter(t => t.role === "worker").map(t => t.agent)]],
+  ]) {
+    for (const name of new Set(names.filter(Boolean))) {
+      const agent = `${role}:${name}`;
+      const working = active.some(t => t.agent === name && (role === "worker") === (t.role === "worker"));
+      agents.push({ id:agent, details:{agent}, text:name, state:working ? "running" : "idle" });
+    }
+  }
   return <section className="run-dashboard" aria-label="Run dashboard">
-    <DashboardCard {...card} title="Milestones" tab="milestones" icon={ListTree}>
+    <DashboardCard run={run} title="Milestones" tab="milestones" icon={ListTree}>
       {tasks.length ? <>
         <div className="dashboard-progress"><strong>{finished} / {tasks.length}</strong> complete</div>
         <Progress aria-label="Milestones complete" value={100 * finished / tasks.length}/>
-        <ul>{current.map(task => <li key={task.id}><span>{shortSummary(task.goal) || task.id}</span><Status state={task.state}/></li>)}</ul>
+        <Entries run={run} tab="milestones" title="milestones" rows={current.map(t => ({
+          id:t.id, details:{milestone:t.id}, text:shortSummary(t.goal) || t.id, state:t.state
+        }))}/>
       </> : <p>{run.question || "No milestones yet."}</p>}
     </DashboardCard>
-    <DashboardCard {...card} title="Metrics" tab="metrics" icon={ChartNoAxesCombined}>
+    <DashboardCard run={run} title="Metrics" tab="metrics" icon={ChartNoAxesCombined}>
       <dl className="dashboard-metrics">
         <div><dt>Settled tokens</dt><dd>{run.tokens?.toLocaleString() ?? "—"}</dd></div>
-        <div><dt>Elapsed</dt><dd><Elapsed run={run}/></dd></div>
+        <div><dt>Elapsed</dt><dd><Elapsed run={run} api={api}/></dd></div>
         <div><dt>Agents working</dt><dd>{active.length}</dd></div>
       </dl>
     </DashboardCard>
-    <DashboardCard {...card} title="Activity Log" tab="activity" icon={Activity}>
-      <RecentFeed api={api} path={path + "/activity?size=3"} revision={run.revision} field="items" empty="No activity yet."
-        render={row => <li key={row.id}><span>{shortSummary(row.detail, 85) || activityRoles[row.role] || row.role}</span><Status state={row.state}/></li>}/>
+    <DashboardCard run={run} title="Activity Log" tab="activity" icon={Activity}>
+      <RecentFeed run={run} tab="activity" title="activity" api={api} path={path + "/activity?size=20"} revision={run.revision} field="items" empty="No activity yet."
+        toRow={row => ({id:row.id, details:{turn:row.id}, text:shortSummary(row.detail, 85) || activityRoles[row.role] || row.role, state:row.state})}/>
     </DashboardCard>
-    <DashboardCard {...card} title="Agents" tab="agents" icon={Users}>
-      <ul>{[...new Set([run.input.coordinator, ...active.map(t => t.agent), ...run.input.workers])].slice(0, 4).map(id =>
-        <li key={id}><span>{id}</span><Status state={active.some(t => t.agent === id) ? "running" : "idle"}/></li>)}</ul>
+    <DashboardCard run={run} title="Agents" tab="agents" icon={Users}>
+      <Entries run={run} tab="agents" title="agents" rows={agents}/>
     </DashboardCard>
-    <DashboardCard {...card} title="Coordinator chat" tab="chat" icon={MessageSquare}>
+    <DashboardCard run={run} title="Coordinator chat" tab="chat" icon={MessageSquare} onNavigate={onOpenChat}>
       <p>{coordinatorStatus(run)}</p>
-      {!!chat.length && <ul>{chat.map(m => <li key={m.id}><span><small>{m.role === "user" ? "You" : "Coordinator"}</small>{shortSummary(m.text, 100)}</span></li>)}</ul>}
+      <Entries run={run} tab="chat" title="coordinator chat" onNavigate={onOpenChat} rows={chat.map(m => ({
+        id:m.id, details:{reply:m.id}, by:m.role === "user" ? "You" : m.role === "reviewer" ? "Coordinator review" : "Coordinator", text:shortSummary(m.text, 100)
+      }))}/>
     </DashboardCard>
-    <DashboardCard {...card} title="Agent messages" tab="messages" icon={MessagesSquare}>
-      <RecentFeed api={api} path={path + "/messages"} revision={run.mail_revision} field="messages" empty="No agent messages yet."
-        render={m => <li key={m.id}><span><small>{m.sender?.worker || m.sender?.name}</small>{shortSummary(m.text, 100)}</span></li>}/>
+    <DashboardCard run={run} title="Agent messages" tab="messages" icon={MessagesSquare}>
+      <RecentFeed run={run} tab="messages" title="agent messages" api={api} path={path + "/messages"} revision={run.mail_revision} field="messages" empty="No agent messages yet."
+        toRow={m => ({id:m.id, details:{message:m.id}, by:m.sender?.worker || m.sender?.name, text:shortSummary(m.text, 100)})}/>
     </DashboardCard>
-    <DashboardCard {...card} title="Experiment" tab="experiment" icon={FlaskConical}>
+    <DashboardCard run={run} title="Experiment" tab="experiment" icon={FlaskConical}>
       <p>Round {run.round || 1} · {candidates.length} {candidates.length === 1 ? "candidate" : "candidates"}</p>
       {run.round_goal && <p>{shortSummary(run.round_goal)}</p>}
     </DashboardCard>
-    {!!implementations.length && <DashboardCard {...card} title="Implementations" tab="implementations" icon={PackageCheck}>
-      <ul>{implementations.slice(0, 3).map(c => <li key={c.id}><span>{implementationLabel(c)}</span><Status state={run.landed_implementation_ids?.includes(c.id) ? "landed" : c.state}/></li>)}</ul>
+    {!!implementations.length && <DashboardCard run={run} title="Implementations" tab="implementations" icon={PackageCheck}>
+      <Entries run={run} tab="implementations" title="implementations" rows={implementations.map(c => ({
+        id:c.id, details:{candidate:c.id, detail:"files"}, text:implementationLabel(c), state:run.landed_implementation_ids?.includes(c.id) ? "landed" : c.state
+      }))}/>
     </DashboardCard>}
   </section>;
 }
