@@ -139,7 +139,23 @@ impl Engine {
         let i = index(&r["candidates"], s(turn, "task"))?;
         let dir = self.jobdir(r, s(turn, "id"));
         let recipe = r["input"]["recipe"].clone();
+        let source = turn["verification_source"].as_str().unwrap_or("evaluator");
+        let host_error = if source == "local-operator" && s(result, "error").is_empty() {
+            self.checked_host_receipt(r, s(turn, "id"))
+                .and_then(|receipt| {
+                    ensure!(
+                        receipt["candidate"] == turn["task"],
+                        "receipt belongs to another candidate"
+                    );
+                    Ok(())
+                })
+                .err()
+        } else {
+            None
+        };
         let c = &mut r["candidates"][i];
+        c["verification_source"] = json!(source);
+        c["verification_turn"] = turn["id"].clone();
         c["state"] = json!("passed");
         c["log"] = json!(dir.join("events.log"));
         c["detail"] = json!("");
@@ -155,11 +171,12 @@ impl Engine {
             c["state"] = json!("failed");
             c["detail"] = result["error"].clone()
         }
+        if let Some(error) = host_error {
+            c["state"] = json!("failed");
+            c["detail"] = json!(error.to_string());
+        }
         let c = c.clone();
-        if yes(&r["input"]["compare"])
-            || !s(result, "error").is_empty()
-            || !s(&c, "inputs").is_empty()
-        {
+        if yes(&r["input"]["compare"]) || c["state"] == "failed" || !s(&c, "inputs").is_empty() {
             observe(
                 r,
                 &format!("eval-{}", s(&c, "state")),
@@ -344,6 +361,14 @@ impl Engine {
                 observe(r, "comparison-ready", "", s(&sel, "reason"))
             }
             return self.save(r, "review");
+        }
+        if a(&r["inbox"])
+            .iter()
+            .any(|q| q["source"] == "host-verification" && q["state"] == "open")
+        {
+            r["state"] = json!("blocked");
+            r["detail"] = json!("Waiting for host verification approval.");
+            return self.save(r, "host-verification-requested");
         }
         if let Some(c) =
             a(&r["candidates"]).iter().rev().filter(current).find(|c| {

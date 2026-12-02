@@ -375,7 +375,7 @@ function App() {
     }
   };
   const send = (run, body) => perform(async () => {
-    const guarded = ["dismiss-issue", "restore-issue", "answer-inbox", "select", "keep-baseline", "combine", "new-round", "land", "hold", "unhold",
+    const guarded = ["dismiss-issue", "restore-issue", "answer-inbox", "approve-host-verification", "select", "keep-baseline", "combine", "new-round", "land", "hold", "unhold",
       "hold-release", "resume-release", "cancel-release", "update-suite"].includes(body.kind);
     const path = "/runs/" + run.id;
     const id = body.id || crypto.randomUUID();

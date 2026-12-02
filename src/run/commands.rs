@@ -614,6 +614,42 @@ impl Engine {
             );
             r["title"] = json!(name);
             r["title_edited"] = json!(true);
+        } else if kind == "approve-host-verification" {
+            let i = index(&r["inbox"], task)?;
+            let q = &r["inbox"][i];
+            let candidate = s(&action, "candidate");
+            ensure!(
+                !suite_in_use(&r),
+                "wait for the current evaluation to finish"
+            );
+            let scope = experiment::host_scope(&r, candidate)?;
+            ensure!(
+                q["source"] == "host-verification"
+                    && q["state"] == "open"
+                    && q["scope"] == scope
+                    && action["scope"] == scope,
+                "review the current host verification request"
+            );
+            let c = index(&r["candidates"], candidate)?;
+            // Commit the approval, command receipt and evaluation turn together before spawning.
+            if let Some(digest) = receipt {
+                r["commands"][cmd_id] = json!(digest);
+            }
+            self.dispatch_with(
+                &mut r,
+                "eval",
+                candidate,
+                json!({"host_verification":scope,"approval":task}),
+                |r| {
+                    record_answer(r, i, "Approved one host run");
+                    r["interventions"] = json!(num(&r["interventions"]) + 1);
+                    r["candidates"][c]["state"] = json!("evaluating");
+                    r["state"] = json!("evaluating");
+                    r["selection"] = Value::Null;
+                    r["detail"] = json!("");
+                },
+            )?;
+            return Ok(r);
         } else if kind == "record-verification" {
             self.record_host_verification(&mut r, task)?;
         } else if kind == "new-round" {
@@ -994,9 +1030,12 @@ impl Engine {
             id.len() == 24 && id.bytes().all(|v| v.is_ascii_hexdigit()),
             "invalid verification receipt"
         );
-        if find(&r["turns"], id)
-            .is_some_and(|i| r["turns"][i]["verification_source"] == "local-operator")
-        {
+        if let Some(i) = find(&r["turns"], id) {
+            let turn = &r["turns"][i];
+            ensure!(
+                turn["verification_source"] == "local-operator" && turn["completed"].is_number(),
+                "only completed terminal receipts can be imported; supervised evaluations record their own result"
+            );
             return Ok(());
         }
         ensure!(
@@ -1007,6 +1046,29 @@ impl Engine {
                 && !budget(r),
             "wait for the current evaluation to finish"
         );
+        let receipt = self.checked_host_receipt(r, id)?;
+        let candidate = s(&receipt, "candidate");
+        let i = index(&r["candidates"], candidate)?;
+        ensure!(
+            matches!(s(&r["candidates"][i], "state"), "failed" | "inconclusive"),
+            "candidate is not awaiting recovery"
+        );
+        let turn = json!({"id":id,"role":"eval","task":candidate,"state":"received","round":r["round"],"policy":r["policy"],"generation":r["generation"],
+            "started":receipt["started"],"completed":receipt["completed"],"verification_source":"local-operator"});
+        push(&mut r["turns"], turn.clone());
+        self.eval_result(r, &turn, &json!({}))?;
+        r["state"] = json!("evaluating");
+        r["selection"] = Value::Null;
+        r["detail"] = json!("");
+        observe(
+            r,
+            "host-verification",
+            candidate,
+            "Operator-approved host checks passed at the pinned commit.",
+        );
+        Ok(())
+    }
+    pub(super) fn checked_host_receipt(&self, r: &Value, id: &str) -> Result<Value> {
         let dir = self.jobdir(r, id);
         let receipt =
             read(dir.join("host-receipt.json")).context("no completed local verifier receipt")?;
@@ -1035,27 +1097,7 @@ impl Engine {
                     .all(|(res, cmd)| res["exit"] == 0 && res["argv"] == *cmd),
             "missing passing check evidence"
         );
-        let i = index(&r["candidates"], candidate)?;
-        ensure!(
-            matches!(s(&r["candidates"][i], "state"), "failed" | "inconclusive"),
-            "candidate is not awaiting recovery"
-        );
-        let turn = json!({"id":id,"role":"eval","task":candidate,"state":"received","round":r["round"],"policy":r["policy"],"generation":r["generation"],
-            "started":receipt["started"],"completed":receipt["completed"],"verification_source":"local-operator"});
-        push(&mut r["turns"], turn.clone());
-        self.eval_result(r, &turn, &json!({}))?;
-        r["candidates"][i]["verification_source"] = json!("local-operator");
-        r["candidates"][i]["verification_turn"] = json!(id);
-        r["state"] = json!("evaluating");
-        r["selection"] = Value::Null;
-        r["detail"] = json!("");
-        observe(
-            r,
-            "host-verification",
-            candidate,
-            "Operator-approved host checks passed at the pinned commit.",
-        );
-        Ok(())
+        Ok(receipt)
     }
     pub(super) fn update_suite(&self, r: &mut Value, recipe: Option<Value>) -> Result<()> {
         let paused = r["state"] == "stopped";

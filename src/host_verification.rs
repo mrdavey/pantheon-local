@@ -1,4 +1,4 @@
-//! An explicit local CLI invocation owns host checks. The daemon only records completed receipts.
+//! Execute a single operator-approved command suite in a disposable host checkout.
 use crate::{eval, project};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -56,19 +56,47 @@ pub(crate) fn execute(
         ),
         "run is not awaiting evaluation"
     );
+    let scope = scope(run, candidate, commit)?;
+    let envs = bindings
+        .map(|p| -> Result<_> { Ok(serde_json::from_slice(&fs::read(p)?)?) })
+        .transpose()?;
+    let id = crate::uid();
+    let evidence = root.join("turns").join(&id);
+    fs::create_dir(&evidence)?;
+    run_checks(&evidence, &scope, envs)?;
+    Ok(id)
+}
+
+pub(crate) fn scope(run: &Value, candidate: &str, commit: &str) -> Result<Value> {
+    let recipe = &run["input"]["recipe"];
+    validate(run, candidate, commit, recipe)?;
+    Ok(
+        json!({"run":run["id"], "candidate":candidate, "commit":commit, "round":run["round"],
+        "policy":run["policy"], "recipe":recipe, "subdir":run["repo"]["Subdir"]}),
+    )
+}
+
+pub(crate) fn run_checks(
+    evidence: &Path,
+    scope: &Value,
+    envs: Option<Vec<BTreeMap<String, String>>>,
+) -> Result<()> {
+    let root = evidence
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid turn directory")?;
+    let id = evidence
+        .file_name()
+        .and_then(|v| v.to_str())
+        .context("invalid turn id")?;
+    let commit = scope["commit"].as_str().context("missing commit")?;
+    let recipe = &scope["recipe"];
     let checks: Vec<Vec<String>> = serde_json::from_value(recipe["checks"].clone())?;
-    let envs: Vec<BTreeMap<String, String>> = if let Some(path) = bindings {
-        serde_json::from_slice(&fs::read(path)?)?
-    } else {
-        vec![BTreeMap::new(); checks.len()]
-    };
+    let envs = envs.unwrap_or_else(|| vec![BTreeMap::new(); checks.len()]);
     ensure!(
         envs.len() == checks.len(),
         "supply one environment map per check"
     );
-    let id = crate::uid();
-    let evidence = root.join("turns").join(&id);
-    fs::create_dir(&evidence)?;
     let mut log = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -90,7 +118,7 @@ pub(crate) fn execute(
         commit,
         "swarm-verify",
     )?;
-    let cwd = project::subdir(&source, run["repo"]["Subdir"].as_str().unwrap_or("."))?;
+    let cwd = project::subdir(&source, scope["subdir"].as_str().unwrap_or("."))?;
     let home = private.path().join("data");
     fs::create_dir(&home)?;
     let deadline = Instant::now() + Duration::from_secs(20 * 60);
@@ -123,11 +151,11 @@ pub(crate) fn execute(
         completed.push(json!({"argv":args,"exit":0,"started":check_start,"completed":chrono::Utc::now().timestamp_millis(),"environment_keys":environment_keys}));
     }
     log.sync_all()?;
-    let receipt = json!({"id":id,"run":run["id"],"candidate":candidate,"commit":commit,"recipe":recipe,"round":run["round"],"policy":run["policy"],
+    let receipt = json!({"id":id,"run":scope["run"],"candidate":scope["candidate"],"commit":commit,"recipe":recipe,"round":scope["round"],"policy":scope["policy"],
         "checks":completed,"started":started,"completed":chrono::Utc::now().timestamp_millis(),"log_sha256":eval::hash_file(&evidence.join("events.log"))?});
-    let mut temp = tempfile::NamedTempFile::new_in(&evidence)?;
+    let mut temp = tempfile::NamedTempFile::new_in(evidence)?;
     serde_json::to_writer(&mut temp, &receipt)?;
     temp.as_file().sync_all()?;
     temp.persist_noclobber(evidence.join("host-receipt.json"))?;
-    Ok(id)
+    Ok(())
 }

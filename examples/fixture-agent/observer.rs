@@ -12,6 +12,8 @@ pub(super) fn respond(prompt: &str, ctx: &Value) -> Result<Value> {
         let id = text(event, "id")?;
         let reference = &event["ref"];
         match text(event,"kind")?{
+            "eval-failed" if prompt.contains("Verify using the host runner") && !rows(&state["Questions"]).iter().any(|q| q["source"] == "host-verification") =>
+                actions.push(json!({"id":"request-host","kind":"request_host_verification","ref":reference})),
             "agent-mail" if reference=="live-mail" && prompt.contains("Qualify live agent messaging") =>
                 actions.push(json!({"id":"answer-live-mail","kind":"reply_to_message","ref":id,"text":"saffron tram confirmation"})),
             "worker-blocked" if reference=="retry-work" && event["text"]=="cache missing" =>

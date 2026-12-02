@@ -37,7 +37,16 @@ request!(Start{
     subagents:bool, subagent_limit:u32, compare:bool, delivery:String,destination:String,routing:String,original_prompt:String,path:String,prompt:String,
     attachments:Vec<crate::attachments::Upload>,coordinator:String,workers:Vec<String>,initial_files:Vec<String>,skip_init:bool,target:String,token_target:i64,recipe:Recipe
 });
-request!(Command{attachments:Vec<crate::attachments::Upload>,id:String,expected_revision:i64,donors:Vec<String>,kind:String,task:String,replacement:String,text:String,candidate:String,turn:String,tokens:i64,recipe:Recipe});
+request!(HostScope {
+    run: String,
+    candidate: String,
+    commit: String,
+    round: i64,
+    policy: i64,
+    recipe: Recipe,
+    subdir: String
+});
+request!(Command{scope:HostScope,attachments:Vec<crate::attachments::Upload>,id:String,expected_revision:i64,donors:Vec<String>,kind:String,task:String,replacement:String,text:String,candidate:String,turn:String,tokens:i64,recipe:Recipe});
 request!(Model {
     profile: String,
     model: String,

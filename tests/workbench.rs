@@ -885,6 +885,39 @@ macro_rules! scenario {
         }
     };
 }
+fn approve_host_checks(h: &Harness) -> Result<()> {
+    let gate = h.dir.path().join("host-gate");
+    let r = h.svc.post(
+        "/runs",
+        &json!({"path":h.repo("host-check")?,
+        "prompt":"Verify using the host runner","delivery":"auto","workers":["writer"],
+        "coordinator":"first","recipe":{"checks":[["test","-f",gate]]}}),
+    )?;
+    let path = common::run_path(&r)?;
+    h.svc.wait_state(&path, "question")?;
+    h.svc
+        .post(&path, &json!({"kind":"answer","text":"private"}))?;
+    let blocked = h.svc.wait_state(&path, "blocked")?;
+    h.goto()?;
+    h.b.xpath("//button[contains(.,'Needs you') and contains(.,'1')]")
+        .click()?;
+    h.b.text(
+        blocked["candidates"][0]["commit"]
+            .as_str()
+            .context("pinned commit")?,
+    )
+    .visible()?;
+    h.button("Approve one host run").focus()?;
+    h.no_overflow()?;
+    fs::write(gate, "")?;
+    h.b.key("\u{e007}")?;
+    h.b.text("No open questions or blockers in your inbox.")
+        .visible()?;
+    h.svc.wait_state(&path, "landed")?;
+    Ok(())
+}
+scenario!(desktop_host_checks, mobile_host_checks, approve_host_checks);
+
 scenario!(desktop_session_link, mobile_session_link, requires_link);
 scenario!(
     desktop_setup_themes,

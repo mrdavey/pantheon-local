@@ -44,6 +44,7 @@ export function Inbox({ runs, act, open, busy }) {
 function InboxItem({ run, issue, type, act, open, busy }) {
   const [answer, setAnswer] = useState("");
   const resolved = type === "question" && issue.state !== "open";
+  const host = type === "question" && issue.source === "host-verification" && issue.scope;
   const dismiss = <Button variant="outline" type="button" disabled={busy} onClick={() => act(run, {
     kind: issue.inbox_dismissed ? "restore-issue" : "dismiss-issue", task: issue.id, text: type,
   })}>{issue.inbox_dismissed ? "Restore to inbox" : "Dismiss"}</Button>;
@@ -51,7 +52,12 @@ function InboxItem({ run, issue, type, act, open, busy }) {
     <Button variant="outline" className="text-button" onClick={() => open(run.id)}>{runTitle(run)}</Button>
     {type === "question" ? <>
       <h2>{issue.text}</h2>
-      {resolved ? <Markdown>{issue.answer || issue.state}</Markdown> : <form onSubmit={async event => {
+      {host && <><p>These commands run as your local account in a clean checkout of <code>{host.commit}</code>.</p>
+        <pre>{host.recipe.checks.map(argv => JSON.stringify(argv)).join("\n")}</pre></>}
+      {host && !resolved ? <div className="actions">
+        <Button disabled={busy} onClick={() => act(run, {kind:"approve-host-verification", task:issue.id, candidate:host.candidate, scope:host})}>Approve one host run</Button>
+        <Button variant="outline" disabled={busy} onClick={() => act(run, {kind:"answer-inbox", task:issue.id, text:"Decline"})}>Decline</Button>
+      </div> : resolved ? <Markdown>{issue.answer || issue.state}</Markdown> : <form onSubmit={async event => {
         event.preventDefault();
         if (await act(run, {kind: "answer-inbox", task: issue.id, text: answer})) setAnswer("");
       }}>

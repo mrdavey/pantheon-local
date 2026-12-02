@@ -467,6 +467,113 @@ fn recovered_evaluator_rechecks_the_pinned_candidate_without_new_work() -> Resul
 }
 
 #[test]
+fn pinned_host_approval_survives_restart_and_runs_once() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let project = repo(&tmp.path().join("repo"))?;
+    let gate = tmp.path().join("gate");
+    let mut svc = Service::new(tmp.path())?;
+    let url = start(
+        &svc,
+        &project,
+        "Verify using the host runner",
+        json!({
+            "delivery":"auto","workers":["writer"],"recipe":{"checks":[["test","-f",gate]]}
+        }),
+    )?;
+    svc.wait_state(&url, "question")?;
+    svc.post(&url, &json!({"kind":"answer","text":"private"}))?;
+    let blocked = svc.wait_state(&url, "blocked")?;
+    let q = item(&blocked["inbox"], "source", &json!("host-verification"))?;
+    let approval = json!({"kind":"approve-host-verification","id":"one-host-run",
+        "task":q["id"], "candidate":q["scope"]["candidate"],"scope":q["scope"]});
+    assert!(
+        svc.post(
+            &url,
+            &json!({"kind":"answer-inbox", "task":q["id"], "text":"Approve one host run"})
+        )
+        .is_err()
+    );
+    let mut stale = approval.clone();
+    stale["scope"]["recipe"]["checks"] = json!([["true"]]);
+    assert!(svc.post(&url, &stale).is_err());
+    svc.restart(true)?;
+    fs::write(&gate, "")?;
+    svc.post(&url, &approval)?;
+    svc.restart(true)?;
+    svc.post(&url, &approval)?;
+    assert!(svc.post(&url, &stale).is_err());
+    let landed = svc.wait_state(&url, "landed")?;
+    let turns: Vec<_> = rows(&landed["turns"])
+        .iter()
+        .filter(|t| t["verification_source"] == "local-operator")
+        .collect();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["approval"], q["id"]);
+    let c = item(&landed["candidates"], "id", &q["scope"]["candidate"])?;
+    assert_eq!(c["state"], "passed");
+    assert_eq!(c["verification_turn"], turns[0]["id"]);
+    assert_eq!(
+        git(&project, &["rev-parse", "HEAD"])?,
+        q["scope"]["commit"].as_str().unwrap()
+    );
+    Ok(())
+}
+
+#[test]
+fn refused_and_failed_host_requests_leave_no_passing_evidence() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let svc = Service::new(tmp.path())?;
+    let project = repo(&tmp.path().join("repo"))?;
+    let url = start(
+        &svc,
+        &project,
+        "Compare approaches",
+        json!({
+            "compare":true, "delivery":"review","recipe":{"checks":[["false"]]}
+        }),
+    )?;
+    let review = svc.wait_state(&url, "review")?;
+    for (i, c) in rows(&review["candidates"]).iter().take(2).enumerate() {
+        let request = json!({"kind":"request-host-verification", "candidate":c["id"]});
+        let run = svc.post(&url, &request)?;
+        let q = rows(&run["inbox"]).last().context("missing request")?;
+        let approval = json!({"kind":"approve-host-verification","task":q["id"],"candidate":c["id"],"scope":q["scope"]});
+        if i == 0 {
+            svc.post(
+                &url,
+                &json!({"kind":"answer-inbox","task":q["id"],"text":"Decline"}),
+            )?;
+        } else {
+            svc.post(&url, &approval)?;
+        }
+        assert!(svc.post(&url, &approval).is_err());
+        let review = svc.wait_state(&url, "review")?;
+        let candidate = item(&review["candidates"], "id", &c["id"])?;
+        assert_eq!(candidate["state"], "failed");
+        let run = svc.post(&url, &request)?;
+        assert_eq!(rows(&run["inbox"]).len(), rows(&review["inbox"]).len());
+        assert_eq!(
+            rows(&run["turns"])
+                .iter()
+                .filter(|t| t["verification_source"] == "local-operator")
+                .count(),
+            i
+        );
+        if i == 1 {
+            assert_eq!(candidate["verification_source"], "local-operator");
+            assert!(
+                svc.post(
+                    &url,
+                    &json!({"kind":"record-verification","task":candidate["verification_turn"]})
+                )
+                .is_err()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn token_budget_pauses_before_workers_and_only_passing_alternative_lands() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let project = repo(&tmp.path().join("repo"))?;

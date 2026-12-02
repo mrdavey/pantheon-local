@@ -141,6 +141,12 @@ pub fn supervise(dir: &Path) -> Result<()> {
 fn execute(dir: &Path) -> Result<Value> {
     let spec = read_json(&dir.join("job.json"))?;
     ensure!(!dir.join("stop").try_exists()?, "stopped");
+    if spec["host_verification"].is_object() {
+        crate::turn_log::observe_output(dir, || {
+            crate::host_verification::run_checks(dir, &spec["host_verification"], None)
+        })?;
+        return Ok(json!({}));
+    }
     let mut log = OpenOptions::new()
         .append(true)
         .create(true)

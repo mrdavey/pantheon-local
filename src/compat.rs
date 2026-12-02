@@ -122,6 +122,10 @@ pub fn command_digest(v: &Value) -> Result<String> {
     let mut body = command_fields(v);
     let target = match v["kind"].as_str() {
         Some("chat" | "propose-milestones") => "turn",
+        Some("approve-host-verification") => {
+            body["scope"] = v["scope"].clone();
+            return digest(&body);
+        }
         Some("supersede-milestone") => "replacement",
         _ => return digest(&body),
     };

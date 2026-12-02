@@ -328,6 +328,7 @@ impl Engine {
         self.save_with_cases(r, kind, &[])
     }
     fn save_with_cases(&self, r: &mut Value, kind: &str, cases: &[Value]) -> Result<()> {
+        experiment::expire_host_requests(r);
         let mail = mailbox::changes(r)?;
         self.store.save_with_mail(r, kind, cases, &mail)?;
         if mail
@@ -772,6 +773,16 @@ impl Engine {
                 worker.is_some_and(worker::awaiting_consultation),
             )?;
         }
+        if job["approval"].is_string() {
+            turn["approval"] = job["approval"].clone();
+        }
+        if role == "eval" {
+            turn["verification_source"] = json!(if job["host_verification"].is_object() {
+                "local-operator"
+            } else {
+                "evaluator"
+            });
+        }
         supervisor::write_json(&dir.join("job.json"), &job)?;
         if role == "observe" {
             let mut ids = std::collections::BTreeSet::new();
@@ -794,6 +805,12 @@ impl Engine {
             turn["milestones"] = r["candidates"][i]["tasks"].clone();
         }
         before_save(r);
+        if role == "eval"
+            && let Some(i) = find(&r["candidates"], task)
+        {
+            r["candidates"][i]["verification_source"] = turn["verification_source"].clone();
+            r["candidates"][i]["verification_turn"] = turn["id"].clone();
+        }
         push(&mut r["turns"], turn);
         self.save(r, "dispatched")?;
         if let Err(e) = supervisor::spawn(&dir) {
