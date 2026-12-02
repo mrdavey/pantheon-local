@@ -810,6 +810,36 @@ fn final_handoff_review_can_assign_a_fix_before_evaluation() -> Result<()> {
 }
 
 #[test]
+fn failed_evaluation_waits_for_the_coordinators_host_request() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let turn = json!({"id":"reviewer","role":"observe","state":"running","task":"failure",
+        "generation":1,"round":1,"policy":1});
+    let mut run = json!({"id":"review","state":"evaluating","generation":1,"round":1,"policy":1,
+        "recipe_approved":true,"input":{"recipe":{"checks":[["true"]]}},
+        "candidates":[{"id":"candidate","round":1,"policy":1,"state":"failed","commit":"a".repeat(40)}],
+        "turns":[turn],"observations":[{"id":"failure","kind":"eval-failed","ref":"candidate","text":"Host dependency unavailable"}]});
+    engine.save(&mut run, "seed")?;
+    let dir = engine.jobdir(&run, "reviewer");
+    fs::create_dir_all(&dir)?;
+    supervisor::write_json(&dir.join("job.json"), &json!({}))?;
+    engine.tick()?;
+    assert_eq!(engine.store.get("review")?["state"], "evaluating");
+    let reply =
+        json!({"actions":[{"id":"ask","kind":"request_host_verification","ref":"candidate"}]});
+    supervisor::write_json(&dir.join("result.json"), &json!({"text":reply.to_string()}))?;
+    engine.tick()?;
+    engine.tick()?;
+    let saved = engine.store.get("review")?;
+    assert_eq!(saved["state"], "blocked");
+    assert_eq!(saved["inbox"][0]["source"], "host-verification");
+    assert_eq!(
+        saved["inbox"][0]["scope"]["commit"],
+        run["candidates"][0]["commit"]
+    );
+    Ok(())
+}
+
+#[test]
 fn selected_candidate_waits_quietly_on_a_scoped_question() -> Result<()> {
     let (_dir, engine) = fixture()?;
     let mut r = json!({"id":"run","state":"review","round":1,"policy":1,"input":{"delivery":"auto"},

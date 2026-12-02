@@ -23,7 +23,22 @@ pub fn snapshot(repo: &Path, commit: &str, subdir: &str, path: &str) -> Result<V
     }
     let dir = path_text(repo)?;
     let object = format!("{commit}:{}", segments.join("/"));
-    match git(dir, &["cat-file", "-t", &object])?.as_str() {
+    let kind = match git(dir, &["cat-file", "-t", &object]) {
+        Err(_)
+            if path.is_empty()
+                && !segments.is_empty()
+                && git(
+                    dir,
+                    &["--literal-pathspecs", "ls-tree", "-z", commit, "--", subdir],
+                )?
+                .is_empty() =>
+        {
+            // The selected project can be an empty folder omitted from this commit.
+            return Ok(json!({"kind":"tree", "entries":[]}));
+        }
+        result => result?,
+    };
+    match kind.as_str() {
         "tree" => {
             let list = git(dir, &["ls-tree", "-z", &object])?;
             let mut entries = Vec::new();
@@ -109,6 +124,12 @@ mod tests {
         assert_eq!(view("image")?["kind"], "unavailable");
         assert_eq!(view("link")?["text"], "../outside");
         assert!(view("../outside").is_err());
+        assert_eq!(
+            snapshot(root, &commit, "apps/empty", "")?,
+            json!({"kind":"tree","entries":[]})
+        );
+        assert!(snapshot(root, &commit, "apps/empty", "missing").is_err());
+        assert!(snapshot(root, &"0".repeat(40), "apps/empty", "").is_err());
         Ok(())
     }
 }

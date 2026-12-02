@@ -127,8 +127,14 @@ struct Preview {
     owner: String,
     pgid: nix::unistd::Pid,
     child: Child,
-    source: PathBuf,
-    data: PathBuf,
+    _source: tempfile::TempDir,
+    data: tempfile::TempDir,
+}
+impl Drop for Preview {
+    fn drop(&mut self) {
+        let _ = nix::sys::signal::killpg(self.pgid, nix::sys::signal::Signal::SIGKILL);
+        let _ = self.child.wait();
+    }
 }
 struct Local {
     dir: PathBuf,
@@ -275,21 +281,13 @@ pub fn serve(dir: &Path, listen: &str, browser: bool) -> Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("scheduler thread terminated unexpectedly"))?;
     if let Ok(mut children) = state.previews.lock() {
-        for preview in children.iter_mut() {
-            stop_preview(preview)
-        }
+        children.clear();
     }
     result?;
     if browser {
         crate::launch::farewell(crate::launch::Mode::Owner);
     }
     Ok(())
-}
-fn stop_preview(preview: &mut Preview) {
-    let _ = nix::sys::signal::killpg(preview.pgid, nix::sys::signal::Signal::SIGKILL);
-    let _ = preview.child.wait();
-    let _ = fs::remove_dir_all(&preview.source);
-    let _ = fs::remove_dir_all(&preview.data);
 }
 async fn handle(State(state): State<Arc<Local>>, req: Request) -> Response {
     let address = req
@@ -625,14 +623,7 @@ impl Local {
                         .lock()
                         .map_err(|_| anyhow::anyhow!("preview lock poisoned"))?;
                     let deleted = engine.store.delete(id, revision)?;
-                    previews.retain_mut(|preview| {
-                        if preview.owner == *id {
-                            stop_preview(preview);
-                            false
-                        } else {
-                            true
-                        }
-                    });
+                    previews.retain(|preview| preview.owner != *id);
                     self.remove_checkout(id)?;
                     Ok(deleted)
                 })
@@ -642,14 +633,7 @@ impl Local {
                 if run["state"] == "stopped"
                     && let Ok(mut previews) = self.previews.lock()
                 {
-                    previews.retain_mut(|preview| {
-                        if preview.owner == *id {
-                            stop_preview(preview);
-                            false
-                        } else {
-                            true
-                        }
-                    });
+                    previews.retain(|preview| preview.owner != *id);
                 }
                 Ok(experiment::public(run))
             }
@@ -874,105 +858,84 @@ impl Local {
         let args: Vec<String> = serde_json::from_value(command.clone())
             .context("this recipe has no preview command")?;
         ensure!(!args.is_empty(), "this recipe has no preview command");
-        let source = root.join("previews").join(crate::uid());
+        let previews_dir = root.join("previews");
+        fs::create_dir_all(&previews_dir)?;
+        let source = tempfile::Builder::new()
+            .prefix("source-")
+            .tempdir_in(&previews_dir)?;
         project::clone_repo(
             root.join("integration")
                 .to_str()
                 .context("invalid integration path")?,
-            source.to_str().context("invalid preview path")?,
+            source.path().to_str().context("invalid preview path")?,
             sha,
             "swarm-preview",
         )?;
+        let cwd =
+            project::checkout_subdir(source.path(), r["repo"]["Subdir"].as_str().unwrap_or("."))?;
         let data = tempfile::Builder::new()
             .prefix("preview-")
-            .tempdir_in(root.join("previews"))?
-            .keep();
-        let start = (|| -> Result<(SocketAddr, Preview)> {
-            let cwd = project::subdir(&source, r["repo"]["Subdir"].as_str().unwrap_or("."))?;
-            let scratch = eval::scratch_dir()?;
-            let mut cmd = eval::command(
-                &cwd,
-                &data,
-                scratch.path(),
-                &args,
-                &json!({"repository":r["repo"]["Root"],"common":r["repo"]["Common"],"state":self.dir}),
-            )?;
-            let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-            let log = File::create(data.join("preview.log"))?;
-            let child = cmd
-                .env("SWARM_PORT", addr.port().to_string())
-                .env("PORT", addr.port().to_string())
-                .env("HOST", "127.0.0.1")
-                .stdout(log.try_clone()?)
-                .stderr(log)
-                .process_group(0)
-                .spawn()?;
-            let pgid = nix::unistd::Pid::from_raw(child.id() as i32);
-            let mut preview = Preview {
-                _scratch: scratch,
-                owner: owner.to_owned(),
-                pgid,
-                child,
-                source: source.clone(),
-                data: data.clone(),
-            };
-            let now = Instant::now();
-            loop {
-                if let Some(s) = preview.child.try_wait()? {
-                    let log_path = preview.data.join("preview.log");
-                    let _ =
-                        nix::sys::signal::killpg(preview.pgid, nix::sys::signal::Signal::SIGKILL);
-                    let _ = fs::remove_dir_all(&preview.source);
-                    bail!("preview exited ({s}). See {}", log_path.display())
-                }
-                if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
-                    return Ok((addr, preview));
-                }
-                if self.shutdown.load(Ordering::Acquire) || now.elapsed() > Duration::from_secs(12)
-                {
-                    let log_path = preview.data.join("preview.log");
-                    let _ =
-                        nix::sys::signal::killpg(preview.pgid, nix::sys::signal::Signal::SIGKILL);
-                    let _ = preview.child.wait();
-                    let _ = fs::remove_dir_all(&preview.source);
-                    bail!(
-                        "preview did not listen on SWARM_PORT. See {}",
-                        log_path.display()
-                    )
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-        })();
-        let (addr, mut preview) = match start {
-            Ok(started) => started,
-            Err(err) => {
-                let _ = fs::remove_dir_all(&source);
-                return Err(err);
-            }
+            .tempdir_in(&previews_dir)?;
+        let scratch = eval::scratch_dir()?;
+        let mut cmd = eval::command(
+            &cwd,
+            data.path(),
+            scratch.path(),
+            &args,
+            &json!({"repository":r["repo"]["Root"],"common":r["repo"]["Common"],"state":self.dir}),
+        )?;
+        let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let log_path = data.path().join("preview.log");
+        let log = File::create(&log_path)?;
+        let child = cmd
+            .env("SWARM_PORT", addr.port().to_string())
+            .env("PORT", addr.port().to_string())
+            .env("HOST", "127.0.0.1")
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .process_group(0)
+            .spawn()?;
+        let mut preview = Preview {
+            _scratch: scratch,
+            owner: owner.to_owned(),
+            pgid: nix::unistd::Pid::from_raw(child.id() as i32),
+            child,
+            _source: source,
+            data,
         };
+        let now = Instant::now();
+        loop {
+            if let Some(status) = preview.child.try_wait()? {
+                preview.data.disable_cleanup(true);
+                bail!("preview exited ({status}). See {}", log_path.display());
+            }
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
+                break;
+            }
+            if self.shutdown.load(Ordering::Acquire) || now.elapsed() > Duration::from_secs(12) {
+                preview.data.disable_cleanup(true);
+                bail!(
+                    "preview did not listen on SWARM_PORT. See {}",
+                    log_path.display()
+                );
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
         let mut previews = self
             .previews
             .lock()
             .map_err(|_| anyhow::anyhow!("preview lock poisoned"))?;
-        match self.engine.store.get(owner) {
-            Ok(current) if current["state"] != "stopped" => {}
-            _ => {
-                stop_preview(&mut preview);
-                bail!("run was stopped or deleted before the preview started");
-            }
-        }
-        previews.retain_mut(|existing| {
-            if matches!(existing.child.try_wait(), Ok(None)) {
-                true
-            } else {
-                stop_preview(existing);
-                false
-            }
-        });
+        ensure!(
+            self.engine
+                .store
+                .get(owner)
+                .is_ok_and(|run| run["state"] != "stopped"),
+            "run was stopped or deleted before the preview started"
+        );
+        previews.retain_mut(|existing| matches!(existing.child.try_wait(), Ok(None)));
         while previews.iter().filter(|p| p.owner == owner).count() >= 6 {
             if let Some(pos) = previews.iter().position(|p| p.owner == owner) {
-                let mut oldest = previews.remove(pos);
-                stop_preview(&mut oldest);
+                previews.remove(pos);
             }
         }
         previews.push(preview);

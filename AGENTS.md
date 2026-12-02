@@ -35,7 +35,7 @@ Keep the milestone table, map and Kanban board on the same assignment details co
 
 Keep mailbox delivery evidence tied to the receiving turn. Qualify queue recovery with disposable runs and a fake clock. See the [agent mail contract](docs/agent-adapters.md#agent-mail) for adapter receipts and live qualification.
 
-Run-scoped worker settings and coordinator identities belong in the run’s profile snapshot. Start coordinator project work in the selected subdirectory of the private integration checkout. Keep milestone clones isolated from the selected project checkout, and read implementation previews from the candidate commit.
+Run-scoped worker settings and coordinator identities belong in the run’s profile snapshot. Start coordinator project work in the selected subdirectory of the private integration checkout. Recreate an empty selected subdirectory in each private execution checkout. Keep milestone clones isolated from the selected project checkout, and read implementation previews from the candidate commit.
 
 Start workers when planning completes. Validate and activate coordinator-proposed acceptance checks automatically. Apply suite revisions between evaluations and require passing evidence from the active suite before landing.
 

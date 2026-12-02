@@ -108,12 +108,35 @@ fn baseline_is_retained_and_overlapping_work_can_be_repaired() -> Result<()> {
     let svc = Service::new(tmp.path())?;
     let mut recipe = experiment_recipe()?;
     recipe["rule"]["minimum"] = json!(101);
-    let url = start(
-        &svc,
-        &repo(&tmp.path().join("baseline"))?,
-        json!({"delivery":"auto","recipe":recipe}),
-    )?;
+    recipe["preview"] = json!([example("fixture-agent")?, "serve-preview"]);
+    let repo_root = repo(&tmp.path().join("baseline"))?;
+    let selected = repo_root.join("apps/empty");
+    fs::create_dir_all(&selected)?;
+    let url = start(&svc, &selected, json!({"delivery":"auto","recipe":recipe}))?;
     let review = svc.wait_state(&url, "review")?;
+    let baseline = item(&review["candidates"], "baseline", &json!(true))?;
+    assert_eq!(baseline["state"], "passed", "{}", baseline["detail"]);
+    assert_eq!(baseline["score"]["relevance"]["value"], 3.0);
+    let preview_api = format!("{url}/preview/{}", baseline["id"].as_str().unwrap());
+    let run_dir = svc.state.join("runs").join(review["id"].as_str().unwrap());
+    let integration = run_dir.join("integration");
+    let saved = run_dir.join("saved-integration");
+    fs::rename(&integration, &saved)?;
+    let empty = tempfile::tempdir_in(&run_dir)?;
+    git(empty.path(), &["init", "--bare"])?;
+    std::os::unix::fs::symlink(empty.path(), &integration)?;
+    assert!(svc.post(&preview_api, &json!({})).is_err());
+    assert_eq!(fs::read_dir(run_dir.join("previews"))?.count(), 0);
+    fs::remove_file(&integration)?;
+    fs::rename(saved, &integration)?;
+    let preview = svc.post(&preview_api, &json!({}))?;
+    let client = reqwest::blocking::Client::builder().no_proxy().build()?;
+    let response = client
+        .get(preview["url"].as_str().context("preview URL")?)
+        .send()?;
+    assert_eq!(response.error_for_status()?.text()?, "");
+    svc.post(&url, &json!({"kind":"stop"}))?;
+    assert_eq!(fs::read_dir(run_dir.join("previews"))?.count(), 0);
     assert_measured(&svc, &url, &review)?;
     assert_eq!(review["selection"]["state"], "baseline", "{review}");
     assert!(
@@ -154,7 +177,20 @@ fn release_state(svc: &Service, path: &str, wanted: &str) -> Result<Value> {
         assert_measured(svc, path, &r)?;
         let release = rows(&r["releases"]).last();
         if let Some(release) = release {
-            if matches!(release["state"].as_str(), Some("uncertain" | "failed")) {
+            if release["state"] == wanted {
+                return Ok(Some(release.clone()));
+            }
+            if matches!(
+                release["state"].as_str(),
+                Some(
+                    "uncertain"
+                        | "failed"
+                        | "deployed"
+                        | "rolled-back"
+                        | "superseded"
+                        | "cancelled"
+                )
+            ) {
                 let logs = rows(&r["turns"])
                     .iter()
                     .filter(|t| t["role"] == "release")
@@ -172,9 +208,6 @@ fn release_state(svc: &Service, path: &str, wanted: &str) -> Result<Value> {
                     })
                     .collect::<Vec<_>>();
                 anyhow::bail!("release stopped: {release}; receipts: {logs:?}");
-            }
-            if release["state"] == wanted {
-                return Ok(Some(release.clone()));
             }
         }
         Ok(None)
@@ -225,10 +258,24 @@ fn release_recovers_after_restart_reuses_identical_artifact_and_rolls_back() -> 
     fs::remove_file(root.join("live.json.forbid-promotion"))?;
     fs::write(&live, serde_json::to_vec(&previous)?)?;
     fs::write(root.join("live.json.unhealthy"), "")?;
-    let url = start(&svc, &repo(&root.join("rollback"))?, deploy)?;
+    let url = start(&svc, &repo(&root.join("rollback"))?, deploy.clone())?;
     assert_eq!(
         release_state(&svc, &url, "rolled-back")?["observed"],
         "sha256:previous"
     );
+    fs::write(root.join("live.json.recover-after-read"), "")?;
+    let url = start(&svc, &repo(&root.join("recovered"))?, deploy.clone())?;
+    let final_release = release_state(&svc, &url, "deployed")?;
+    assert_eq!(final_release["observed"], final_release["digest"]);
+    let live_status: Value = serde_json::from_slice(&fs::read(&live)?)?;
+    assert_eq!(live_status["digest"], final_release["digest"]);
+    fs::remove_file(root.join("live.json.recover-after-read"))?;
+    fs::write(&live, serde_json::to_vec(&previous)?)?;
+    fs::write(root.join("live.json.degrade-after-read"), "")?;
+    fs::write(root.join("live.json.forbid-promotion"), "")?;
+    let url = start(&svc, &repo(&root.join("unhealthy-baseline"))?, deploy)?;
+    let failed = release_state(&svc, &url, "failed")?;
+    assert_eq!(failed["observed"], previous["digest"]);
+    assert!(!root.join("live.json.unexpected-promotion").exists());
     Ok(())
 }

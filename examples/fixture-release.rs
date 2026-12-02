@@ -34,7 +34,14 @@ fn main() -> Result<()> {
             match phase.as_str() {
                 "status" => {
                     ensure!(!marker("unavailable").exists(), "status unavailable");
-                    print!("{}", fs::read_to_string(&live)?)
+                    let status = fs::read_to_string(&live)?;
+                    let recover = marker("recover-after-read").exists();
+                    if recover || marker("degrade-after-read").exists() {
+                        let mut receipt: Value = serde_json::from_str(&status)?;
+                        receipt["healthy"] = json!(recover);
+                        fs::write(&live, serde_json::to_vec(&receipt)?)?;
+                    }
+                    print!("{status}")
                 }
                 "deploy" => {
                     if marker("forbid-promotion").exists() {

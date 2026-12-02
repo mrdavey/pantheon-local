@@ -118,7 +118,7 @@ pub(crate) fn run_checks(
         commit,
         "swarm-verify",
     )?;
-    let cwd = project::subdir(&source, scope["subdir"].as_str().unwrap_or("."))?;
+    let cwd = project::checkout_subdir(&source, scope["subdir"].as_str().unwrap_or("."))?;
     let home = private.path().join("data");
     fs::create_dir(&home)?;
     let deadline = Instant::now() + Duration::from_secs(20 * 60);

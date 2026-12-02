@@ -149,13 +149,37 @@ pub fn inputs_digest(frozen: &Value, commit: &str, binaries: &Value) -> Result<S
         .context("invalid binary fingerprints")?
         .iter()
         .collect::<std::collections::BTreeMap<_, _>>();
-    digest(
-        &json!({"Recipe":recipe(frozen),"Commit":commit,"OS":os,"Arch":arch,"Path":std::env::var("PATH").unwrap_or_default(),"Lang":std::env::var("LANG").unwrap_or_default(),"Locale":std::env::var("LC_ALL").unwrap_or_default(),"Binaries":bins}),
-    )
+    let mut inputs = json!({
+        "Recipe": recipe(frozen),
+        "Commit": commit,
+        "OS": os,
+        "Arch": arch,
+        "Path": std::env::var("PATH").unwrap_or_default(),
+        "Lang": std::env::var("LANG").unwrap_or_default(),
+        "Locale": std::env::var("LC_ALL").unwrap_or_default(),
+        "Binaries": bins,
+    });
+    if let Some(environment) = frozen.get("scratch_environment") {
+        inputs["ScratchEnvironment"] = environment.clone();
+    }
+    digest(&inputs)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn measurement_fingerprint_tracks_the_evaluator_environment() -> Result<()> {
+        let mut recipe = json!({"checks":[["true"]]});
+        let key = |value: &Value| inputs_digest(value, "commit", &json!({}));
+        let legacy = key(&recipe)?;
+        recipe["scratch_environment"] = json!(["private-temp-v1", "macos"]);
+        let current = key(&recipe)?;
+        assert_ne!(legacy, current);
+        recipe["scratch_environment"] = json!(["private-temp-v2", "macos"]);
+        assert_ne!(current, key(&recipe)?);
+        Ok(())
+    }
+
     #[test]
     fn saved_receipt_preserves_field_order_and_zero_revision() {
         let command =

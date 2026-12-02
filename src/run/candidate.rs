@@ -226,7 +226,7 @@ impl Engine {
                 }
             }
         }
-        let cwd = match project::subdir(Path::new(dir), s(&r["repo"], "Subdir")) {
+        let cwd = match project::checkout_subdir(Path::new(dir), s(&r["repo"], "Subdir")) {
             Ok(path) => path,
             Err(e) => {
                 r["candidates"][i]["state"] = json!("failed");
@@ -241,7 +241,7 @@ impl Engine {
             r["candidates"][i] = c;
         })
     }
-    pub(super) fn candidate_step(&self, r: &mut Value) -> Result<()> {
+    pub(super) fn candidate_step(&self, r: &mut Value, control_pending: bool) -> Result<()> {
         for i in 0..a(&r["candidates"]).len() {
             let c = r["candidates"][i].clone();
             if c["round"] != r["round"] || c["policy"] != r["policy"] {
@@ -369,6 +369,10 @@ impl Engine {
             r["state"] = json!("blocked");
             r["detail"] = json!("Waiting for host verification approval.");
             return self.save(r, "host-verification-requested");
+        }
+        // A pending coordinator review may request a host check for this failure.
+        if control_pending {
+            return Ok(());
         }
         if let Some(c) =
             a(&r["candidates"]).iter().rev().filter(current).find(|c| {

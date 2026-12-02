@@ -192,6 +192,12 @@ pub fn supervise(job: &Value, log: &mut File) -> Result<Value> {
                     .as_str(),
                 "live artifact moved before release"
             );
+            // The destination can change health between the scheduled readback and this turn.
+            if (j.phase == Phase::Rollback && live.healthy)
+                || (j.phase == Phase::Deploy && !live.digest.is_empty() && !live.healthy)
+            {
+                return Ok(json!({"text":serde_json::to_string(&live)?}));
+            }
             if j.phase == Phase::Deploy {
                 ensure!(
                     project::target_head(&j.repo, &j.target)? == j.commit,
@@ -289,7 +295,7 @@ pub fn next_job(
                 commit,
                 "swarm-release",
             )?;
-            source = project::subdir(&checkout, s(repo, "Subdir"))?
+            source = project::checkout_subdir(&checkout, s(repo, "Subdir"))?
                 .to_str()
                 .context("invalid source path")?
                 .to_owned();
@@ -351,7 +357,28 @@ pub fn finish(run: &mut Value, id: &str, result: &Value) -> Result<()> {
                 }
             }
         },
+        "deploying"
+            if receipt.as_ref().is_some_and(|r| {
+                !r.digest.is_empty() && !r.healthy && r.digest == s(e, "previous")
+            }) =>
+        {
+            e["last_effect"] = Value::Null;
+            e["observed"] = e["previous"].clone();
+            e["detail"] = json!("The previous artifact became unhealthy before promotion.");
+            "failed"
+        }
         "deploying" => "verify",
+        "rolling-back"
+            if receipt
+                .as_ref()
+                .is_some_and(|r| r.healthy && r.digest == s(e, "digest")) =>
+        {
+            e["last_effect"] = json!("deploy");
+            e["observed"] = e["digest"].clone();
+            e["at"] = json!(chrono::Utc::now());
+            e["detail"] = json!("The promoted artifact recovered before rollback.");
+            "deployed"
+        }
         "rolling-back" => "verify-rollback",
         "verifying" | "checking-rollback" | "reconciling" => {
             let reconciling = e["state"] == "reconciling";

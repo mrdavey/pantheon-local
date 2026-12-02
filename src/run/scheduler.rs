@@ -552,7 +552,7 @@ impl Engine {
                 if !control {
                     self.review_waiting_questions(r)?;
                 }
-                self.candidate_step(r)
+                self.candidate_step(r, control || chat)
             }
             Phase::Stopped | Phase::Landed | Phase::Blocked | Phase::Question | Phase::Checks => {
                 Ok(())
