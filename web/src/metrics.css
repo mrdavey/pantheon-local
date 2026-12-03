@@ -180,7 +180,11 @@
 .chart-selection { opacity: .18; }
 @media (max-width: 650px) { .usage-totals { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 
-.settled-details dl { margin: .35rem 0; max-width: 24rem; }
-.settled-details dl > div { display: flex; justify-content: space-between; gap: 1rem; padding: .2rem .5rem; }
-.settled-details dd { margin: 0; font-variant-numeric: tabular-nums; }
-.settled-details dl > .settled-input { padding-inline-start: 1.5rem; color: var(--muted); font-size: .85rem; }
+.settled-token-list { margin: .35rem 0; max-width: 24rem; }
+.settled-token-list > div { display: flex; justify-content: space-between; gap: 1rem; padding: .2rem .5rem; }
+.settled-token-list dd { margin: 0; font-variant-numeric: tabular-nums; }
+.settled-token-list > .settled-input { padding-inline-start: 1.5rem; color: var(--muted); font-size: .85rem; }
+
+.agent-usage-row { position: relative; }
+.agent-usage-row .disclosure-trigger { position: static; white-space: normal; height: auto; }
+.agent-usage-row .disclosure-trigger::after { content: ""; position: absolute; inset: 0; cursor: pointer; }

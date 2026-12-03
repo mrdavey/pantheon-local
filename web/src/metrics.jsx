@@ -1,5 +1,5 @@
 import {useRoute, changeRoute} from "./navigation";
-import { Disclosure } from "./disclosure";
+import { Disclosure, DisclosureTrigger } from "./disclosure";
 import React, { useMemo, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { Input } from "./components/ui/input";
@@ -7,6 +7,7 @@ import { Button } from "./components/ui/button";
 import { Label } from "./components/ui/label";
 import { NativeSelect, NativeSelectOption } from "./components/ui/native-select";
 import { Table, TableHead, TableHeader, TableRow, TableBody, TableCell } from "./components/ui/table";
+import { Collapsible, CollapsibleContent } from "./components/ui/collapsible";
 import { Loading } from "./status";
 import { useRunMetrics } from "./run-metrics-data";
 import { formatDuration } from "./duration";
@@ -112,6 +113,13 @@ function summarize(turns, filters, start, end) {
         ...counts(),
         missingCost: false,
       };
+      const receipt = t.settled_models?.[model];
+      const receiptAt = t.samples.at(-1)?.at ?? t.started;
+      if (receipt && receiptAt >= start && receiptAt <= end) {
+        group.settled ??= { tokens: 0, parts: emptyParts() };
+        group.settled.tokens += receipt.tokens;
+        addParts(group.settled.parts, receipt.breakdown);
+      }
       group.turns.add(t.id);
       group.missingCost ||= range.usd == null;
       for (const field of ["tokens", "usd"]) {
@@ -181,22 +189,19 @@ const tokenCategories = [
   ["output", "Output"],
 ];
 
-export function SettledTokenDetails({ data }) {
-  const parts = useMemo(() => {
-    const totals = { input: 0, cached: 0, cache_write: 0, output: 0 };
-    for (const turn of data.turns) {
-      if (!turn.settled_breakdown) continue;
-      for (const [key] of tokenCategories) totals[key] += turn.settled_breakdown[key];
-    }
-    return totals;
-  }, [data.turns]);
-  const total = data.settledTokens;
-  if (total == null) return null;
+const emptyParts = () => ({ input: 0, cached: 0, cache_write: 0, output: 0 });
+
+function addParts(parts, breakdown) {
+  if (!breakdown) return;
+  for (const [key] of tokenCategories) parts[key] += breakdown[key];
+}
+
+function SettledTokenList({ label, totalLabel, total, parts }) {
   const known = Object.values(parts).reduce((sum, n) => sum + n, 0);
   const itemized = known <= total ? known : 0;
-  return <Disclosure title="Settled token breakdown" className="settled-details">
-    <dl aria-label="Settled tokens for the entire run">
-      <div><dt>Entire run</dt><dd>{number.format(total)}</dd></div>
+  return (
+    <dl className="settled-token-list" aria-label={label}>
+      <div><dt>{totalLabel}</dt><dd>{number.format(total)}</dd></div>
       {itemized > 0 && <>
         <div><dt>Input</dt><dd>{number.format(parts.input + parts.cached + parts.cache_write)}</dd></div>
         {tokenCategories.filter(([key]) => key !== "output").map(([key, label]) =>
@@ -205,7 +210,47 @@ export function SettledTokenDetails({ data }) {
       </>}
       {total > itemized && <div><dt>Uncategorized</dt><dd>{number.format(total - itemized)}</dd></div>}
     </dl>
+  );
+}
+
+export function SettledTokenDetails({ data }) {
+  const parts = useMemo(() => {
+    const totals = emptyParts();
+    for (const turn of data.turns) addParts(totals, turn.settled_breakdown);
+    return totals;
+  }, [data.turns]);
+  if (data.settledTokens == null) return null;
+  return <Disclosure title="Settled token breakdown" className="settled-details">
+    <SettledTokenList label="Settled tokens for the entire run" totalLabel="Entire run"
+      total={data.settledTokens} parts={parts} />
   </Disclosure>;
+}
+
+function AgentUsageRow({ group }) {
+  const { agent, model, turns, tokens, usd, missingCost, settled } = group;
+  const label = `Settled tokens for ${agent} · ${model}`;
+  return (
+    <Collapsible asChild>
+      <TableBody>
+        <TableRow className="agent-usage-row">
+          <TableCell><DisclosureTrigger aria-label={label}>{agent}</DisclosureTrigger></TableCell>
+          <TableCell>{model}</TableCell>
+          <TableCell>{turns.size}</TableCell>
+          <TableCell>{format(tokens, "tokens")}</TableCell>
+          <TableCell>{format(usd, "usd")}{missingCost && usd != null && " (partial)"}</TableCell>
+        </TableRow>
+        <CollapsibleContent asChild>
+          <TableRow>
+            <TableCell colSpan={5}>
+              {settled
+                ? <SettledTokenList label={label} totalLabel="Settled tokens" total={settled.tokens} parts={settled.parts} />
+                : <span className="usage-note">No settled token receipt in this selection.</span>}
+            </TableCell>
+          </TableRow>
+        </CollapsibleContent>
+      </TableBody>
+    </Collapsible>
+  );
 }
 
 export function TokenTrend({ turns, start, end }) {
@@ -486,7 +531,14 @@ export function Metrics({ run, api }) {
     });
   const allAgents = [...turns, ...roster];
   const window = useMemo(() => {
-    const { first, end } = bounds;
+    // A price lookup can settle after the run clock stops.
+    let { first, end } = bounds;
+    for (const turn of turns) {
+      if (turn.role === "pricing" && turn.samples.length) {
+        first = Math.min(first, turn.samples[0].at);
+        end = Math.max(end, turn.samples.at(-1).at);
+      }
+    }
     const start = range === "all" ? first : Math.max(first, end - Number(range) * 60000);
     const intersects = selection && selection[0] < end && selection[1] > first;
     return {
@@ -495,7 +547,7 @@ export function Metrics({ run, api }) {
       start: intersects ? Math.max(first, selection[0]) : start,
       end: intersects ? Math.min(end, selection[1]) : end,
     };
-  }, [bounds, range, selection]);
+  }, [bounds, turns, range, selection]);
   const summary = useMemo(
     () => summarize(turns, { agent, model, role }, window.start, window.end),
     [turns, agent, model, role, window],
@@ -736,25 +788,12 @@ export function Metrics({ run, api }) {
                   ))}
                 </TableRow>
               </TableHeader>
-              <TableBody>
-                {[
-                  ...summary.groups,
-                  ...roster
-                    .filter((r) => (!agent || r.agent === agent) && (!model || r.model === model) && !role)
-                    .map((r) => ({ ...r, turns: new Set() })),
-                ].map((g) => (
-                  <TableRow key={JSON.stringify([g.agent, g.model])}>
-                    <TableCell>{g.agent}</TableCell>
-                    <TableCell>{g.model}</TableCell>
-                    <TableCell>{g.turns.size}</TableCell>
-                    <TableCell>{format(g.tokens, "tokens")}</TableCell>
-                    <TableCell>
-                      {format(g.usd, "usd")}
-                      {g.missingCost && g.usd != null && " (partial)"}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
+              {[
+                ...summary.groups,
+                ...roster
+                  .filter((r) => (!agent || r.agent === agent) && (!model || r.model === model) && !role)
+                  .map((r) => ({ ...r, turns: new Set() })),
+              ].map((g) => <AgentUsageRow key={JSON.stringify([g.agent, g.model])} group={g} />)}
             </Table>
           </section>
         </>

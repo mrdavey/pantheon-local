@@ -2416,10 +2416,19 @@ fn run_metrics(h: &Harness) -> Result<()> {
     b.role("combobox", "Chart view").select("interval")?;
     b.xpath("//*[@aria-label='Estimated cost over time, per interval']")
         .visible()?;
+    let chat_row = b.xpath(
+        "//tbody[.//button[@aria-label='Settled tokens for first-coordinator · Fixture Chat']]",
+    );
+    chat_row.xpath(".//button").click()?;
+    chat_row.contains("No settled token receipt in this selection.")?;
     h.click("Pause live updates")?;
     fs::write(h.dir.path().join("chat-gate"), "")?;
     h.click("Resume live updates")?;
     tokens.contains("5")?;
+    chat_row
+        .xpath(".//dt[.='Uncategorized']/following-sibling::dd[.='5']")
+        .visible()?;
+    chat_row.xpath(".//button").click()?;
     b.role("combobox", "Model").select("")?;
     b.role("combobox", "Role").select("")?;
     tokens.contains("10")?;
@@ -2493,6 +2502,41 @@ fn settled_token_receipts(h: &Harness) -> Result<()> {
         }
         h.no_overflow()?;
     }
+    let b = &h.b;
+    let tariff =
+        b.xpath("//button[@aria-label='Settled tokens for first-coordinator · Fixture Tariff']");
+    let row = tariff.xpath("./ancestor::tbody");
+    ensure!(tariff.attr("aria-expanded")? == "false");
+    tariff.focus()?;
+    if h.mobile {
+        // Tap the model cell, outside the agent-name button.
+        row.xpath(".//td[.='Fixture Tariff']").tap()?;
+    } else {
+        b.key("\u{e007}")?;
+    }
+    for (name, amount) in [
+        ("Settled tokens", 5),
+        ("Input", 4),
+        ("Cache reads", 1),
+        ("Output", 1),
+    ] {
+        row.xpath(&format!(
+            ".//dt[.='{name}']/following-sibling::dd[.='{amount}']"
+        ))
+        .visible()?;
+    }
+    row.xpath(".//dt[.='Uncategorized']").absent()?;
+    h.no_overflow()?;
+    tariff.focus()?;
+    b.key(" ")?;
+    row.xpath(".//dl").absent()?;
+    b.role("combobox", "Role").select("pricing")?;
+    tariff.absent()?;
+    let price_row = b.xpath("//table[@aria-label='Usage by agent and model']/tbody");
+    price_row.xpath(".//button").click()?;
+    price_row
+        .xpath(".//dt[.='Uncategorized']/following-sibling::dd[.='5']")
+        .visible()?;
     Ok(())
 }
 scenario!(
@@ -2673,6 +2717,20 @@ fn stacked_metrics(h: &Harness) -> Result<()> {
         ".//*[@data-usage-segment and starts-with(@aria-label,'writer · Fixture shared, $0.04')]",
     )
     .visible()?;
+    let worker_row =
+        b.xpath("//tbody[.//button[@aria-label='Settled tokens for writer · Fixture shared']]");
+    worker_row.xpath(".//button").click()?;
+    let charged = common::item(&run["turns"], "role", &json!("worker"))?["settled_tokens"]
+        .as_u64()
+        .context("charged worker tokens")?;
+    worker_row
+        .xpath(&format!(
+            ".//dt[.='Settled tokens']/following-sibling::dd[.='{charged}']"
+        ))
+        .visible()?;
+    b.goto(&format!("{}&from={}&to={}", b.url()?, at + 500, at + 1500))?;
+    worker_row.xpath(".//button").click()?;
+    worker_row.contains("No settled token receipt in this selection.")?;
     h.no_overflow()
 }
 scenario!(

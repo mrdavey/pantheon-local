@@ -599,16 +599,28 @@ pub fn is_agent_turn(turn: &Value) -> bool {
 
 // A live reading, a corrected native history or a partial final receipt need
 // not equal what the scheduler actually charged to the run budget.
-fn settled_breakdown(
+#[derive(Debug, PartialEq, Serialize)]
+struct SettledModel {
+    tokens: u64,
+    breakdown: Option<Breakdown>,
+}
+
+#[derive(Default)]
+struct Settlement {
+    models: BTreeMap<String, SettledModel>,
+    breakdown: Option<Breakdown>,
+}
+
+fn settlement(
     turn: &Value,
     dir: &Path,
     sample: Option<&Sample>,
-) -> Result<Option<Breakdown>> {
-    let Some(sample) = sample.filter(|s| {
-        turn["state"] == "received" && s.models.values().any(|r| r.breakdown.is_some())
-    }) else {
-        return Ok(None);
-    };
+    model: &str,
+) -> Result<Settlement> {
+    let mut settled = Settlement::default();
+    if turn["state"] != "received" {
+        return Ok(settled);
+    }
     let charged = if let Some(tokens) = turn["settled_tokens"].as_u64() {
         Some(tokens)
     } else if let Some(file) = optional(&dir.join("result.json"))? {
@@ -617,29 +629,51 @@ fn settled_breakdown(
     } else {
         None
     };
-    let total = sample
-        .models
-        .values()
-        .try_fold(0u64, |sum, r| sum.checked_add(r.tokens?));
-    if total.is_none() || total != charged {
-        return Ok(None);
-    }
-    let mut known = None;
-    for reading in sample.models.values() {
-        if let Some(b) = &reading.breakdown {
-            let sum = [b.input, b.cached, b.cache_write, b.output]
-                .into_iter()
-                .try_fold(0u64, u64::checked_add);
-            if sum.is_some() && sum == reading.tokens {
-                let out = known.get_or_insert_with(Breakdown::default);
+    let Some(charged) = charged else {
+        return Ok(settled);
+    };
+    let models = sample.map(|s| &s.models);
+    let reported = models.and_then(|rows| {
+        rows.values()
+            .try_fold(0u64, |sum, r| sum.checked_add(r.tokens?))
+    });
+    if let Some(models) = models.filter(|rows| !rows.is_empty() && reported == Some(charged)) {
+        for (name, reading) in models {
+            let breakdown = reading.breakdown.as_ref().filter(|b| {
+                [b.input, b.cached, b.cache_write, b.output]
+                    .into_iter()
+                    .try_fold(0u64, u64::checked_add)
+                    == reading.tokens
+            });
+            if let Some(b) = breakdown {
+                let out = settled.breakdown.get_or_insert_with(Breakdown::default);
                 out.input += b.input;
                 out.cached += b.cached;
                 out.cache_write += b.cache_write;
                 out.output += b.output;
             }
+            settled.models.insert(
+                name.clone(),
+                SettledModel {
+                    tokens: reading.tokens.expect("reconciled model total"),
+                    breakdown: breakdown.cloned(),
+                },
+            );
         }
+    } else if models.is_none_or(|rows| rows.len() <= 1) {
+        // The charge has one destination, even when its categories cannot be recovered.
+        let name = models
+            .and_then(|rows| rows.keys().next())
+            .map_or(model, String::as_str);
+        settled.models.insert(
+            name.to_owned(),
+            SettledModel {
+                tokens: charged,
+                breakdown: None,
+            },
+        );
     }
-    Ok(known)
+    Ok(settled)
 }
 
 pub fn report(run: &Value, root: &Path, from: usize) -> Result<Value> {
@@ -719,8 +753,8 @@ fn filtered_report(run: &Value, root: &Path, from: usize, task: Option<&str>) ->
         let started = t["started"]
             .as_i64()
             .or_else(|| modified_millis(&dir, "job.json"));
-        let breakdown = settled_breakdown(t, &dir, history.last())?;
-        rows.push(json!({"settled_breakdown":breakdown,"id":t["id"],"agent":agent,"role":t["role"],"model":name,"state":t["state"],"started":started,"samples":history,"harness":profile["kind"]}));
+        let settled = settlement(t, &dir, history.last(), name)?;
+        rows.push(json!({"settled_breakdown":settled.breakdown,"settled_models":settled.models,"id":t["id"],"agent":agent,"role":t["role"],"model":name,"state":t["state"],"started":started,"samples":history,"harness":profile["kind"]}));
     }
     Ok(json!({"turns":rows,"next":next,"settled_tokens":run["tokens"]}))
 }
@@ -870,17 +904,40 @@ mod tests {
             cache_write: 2,
             output: 7,
         });
-        assert_eq!(settled_breakdown(&turn, dir, Some(&sample))?, expected);
+        let reconciled = settlement(&turn, dir, Some(&sample), "default")?;
+        assert_eq!(reconciled.breakdown, expected);
+        assert_eq!(reconciled.models["itemized"].breakdown, expected);
+        assert_eq!(reconciled.models["itemized"].tokens, 20);
+        for (model, tokens) in [("invalid", 4), ("total_only", 3)] {
+            assert_eq!(
+                reconciled.models[model],
+                SettledModel {
+                    tokens,
+                    breakdown: None
+                }
+            );
+        }
         for case in [
             json!({"state":"running","settled_tokens":27}),
             json!({"state":"received","settled_tokens":28}),
             json!({"state":"received"}),
         ] {
-            assert_eq!(settled_breakdown(&case, dir, Some(&sample))?, None);
+            let unmatched = settlement(&case, dir, Some(&sample), "default")?;
+            assert_eq!(unmatched.breakdown, None);
+            assert!(unmatched.models.is_empty());
         }
+        let mut single = sample.clone();
+        single.models.retain(|name, _| name == "itemized");
+        assert_eq!(
+            settlement(&turn, dir, Some(&single), "default")?.models["itemized"],
+            SettledModel {
+                tokens: 27,
+                breakdown: None
+            }
+        );
         fs::write(dir.join("result.json"), r#"{"tokens":27}"#)?;
         assert_eq!(
-            settled_breakdown(&json!({"state":"received"}), dir, Some(&sample))?,
+            settlement(&json!({"state":"received"}), dir, Some(&sample), "default")?.breakdown,
             expected
         );
         Ok(())
