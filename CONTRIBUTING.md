@@ -30,6 +30,15 @@ Pushing a `vX.Y.Z` tag matching `Cargo.toml` publishes the macOS archive and its
 
 The archive and checksum are in `bin/`. Verification checks the SHA-256 digest and archive filename before extracting the archive and running its bundled end-to-end and experiment tests. Packaged guides keep links to included files local and link to other source files at the matching release tag.
 
+### Local macOS release
+
+Complete these steps for every release tag, including tags that exist only locally.
+
+1. On macOS, build the exact tagged commit in a clean checkout with the two commands above. Use a temporary worktree when the active checkout has edits or its release binary is the installed CLI.
+2. Keep the verified archive, SHA-256 file and extracted bundle together in `releases/<tag>/`. Check the retained archive against its checksum and confirm the extracted `swarm --version` matches the tag.
+3. Update the installed `swarm` and the command used by the existing Pantheon Local app launcher from that bundle. Verify the CLI on `PATH` and the launcher's target both resolve to the verified binary or a byte-identical copy. Restart an idle service on its existing address and verify it serves the tagged workbench. If a restart would interrupt a run, report that it is pending.
+4. After verification, move superseded Pantheon Local release folders, archives, checksums and stale release links in `releases/` and `bin/` to Trash. Inspect the entries first. Preserve the current release, Git tags, user data and any files still needed by an active run or for recovery. Remove the temporary build checkout after the handoff.
+
 ## CI selection
 
 Pull requests and pushes to `main` start a small selection job. It compares the checked-out tree (the merge result for a PR) with a successfully checked base on `main`. If that base is pending or failed, CI includes changes since the most recent verified ancestor it can find. Without a verified comparison it selects the full set. New commits to a PR cancel its superseded run.
