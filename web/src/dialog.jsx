@@ -4,7 +4,7 @@ import { Button } from "./components/ui/button";
 import { MessageCircleQuestion, X } from "lucide-react";
 import "./dialog.css";
 
-export function Dialog({ title, onClose, children, className = "", placement = "center", pageKey, titleAction, onExplain }) {
+export function Dialog({ title, onClose, children, className = "", placement = "center", pageKey, titleAction, onExplain, initialFocus }) {
   const opener = useRef(document.activeElement);
   const content = useRef(null);
   const previousPage = useRef(pageKey);
@@ -29,6 +29,11 @@ export function Dialog({ title, onClose, children, className = "", placement = "
   }, [onClose]);
   return <Root open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent placement={placement} ref={content} aria-describedby={undefined} className={`workbench-dialog ${className}`}
+      onOpenAutoFocus={event => {
+        if (!initialFocus?.current) return;
+        event.preventDefault();
+        initialFocus.current.focus();
+      }}
       onEscapeKeyDown={event => {
         if (event.target.matches?.('input[role="combobox"][aria-expanded="true"]')) event.preventDefault();
       }}

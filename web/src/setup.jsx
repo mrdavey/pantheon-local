@@ -1,4 +1,5 @@
 import { changeRoute, useRoute } from "./navigation";
+import { ArrowRight, Bot, Plus, RefreshCw, Settings2 } from "lucide-react";
 import { Card } from "./components/ui/card";
 import { Badge } from "./components/ui/badge";
 import { Loading } from "./status.jsx";
@@ -181,7 +182,7 @@ export function AgentSetup({ api, report, checking, error, refresh, saveModel, o
   const profiles = report?.setup.profiles || {};
   const others = Object.keys(profiles).filter((name) => !available.includes(name));
   const refreshButton = <Button variant="outline" type="button" aria-disabled={checking} onClick={() => { if (!checking) refresh(); }}>
-    {checking ? "Checking agents…" : "Check again"}
+    <RefreshCw aria-hidden="true"/>{checking ? "Checking agents…" : "Check again"}
   </Button>;
   const notices = <>
     {checking && <Loading>Checking local agents…</Loading>}
@@ -199,14 +200,14 @@ export function AgentSetup({ api, report, checking, error, refresh, saveModel, o
           const label = profileLabel(name, profile);
           const state = report.profiles[name].state;
           return <li className="configured-row" key={name}>
-            <div><strong>{label}</strong><Badge asChild variant="outline"><small className={"state " + (state === "connected" ? "passed" : "")}>{labels[state]}</small></Badge></div>
+            <div><span className="agent-mark" aria-hidden="true"><Bot/></span><strong>{label}</strong><Badge asChild variant="outline"><small className={"state " + (state === "connected" ? "passed" : "")}>{labels[state]}</small></Badge></div>
             <div className="agent-actions">
-              <Button variant="outline" type="button" aria-label={`Settings for ${label}`} onClick={() => setModal({ name })}>Settings</Button>
-              <Button variant="outline" type="button" aria-label={`Use ${label}`} disabled={checking || !report.git} onClick={() => onContinue(name, report.setup)}>Use</Button>
+              <Button variant="outline" type="button" aria-label={`Settings for ${label}`} onClick={() => setModal({ name })} title="Model settings"><Settings2 aria-hidden="true"/><span>Settings</span></Button>
+              <Button variant="outline" type="button" aria-label={`Use ${label}`} disabled={checking || !report.git} onClick={() => onContinue(name, report.setup)}>Use<ArrowRight aria-hidden="true"/></Button>
             </div>
           </li>;
         })}</ul> : <p>No agents configured yet.</p>}
-        <Button variant="outline" type="button" className={available.length ? "" : "primary"} onClick={() => setModal("new")}>Set up new agent</Button>
+        <Button variant="outline" type="button" className={available.length ? "add-agent" : "add-agent primary"} onClick={() => setModal("new")}><Plus aria-hidden="true"/>Set up new agent</Button>
       </section></Card>
     </>}
     {modal === "new" && <Dialog title="Set up new agent" onClose={() => setModal(null)}>

@@ -7,7 +7,8 @@ import { NativeSelect } from "./components/ui/native-select";
 import { NativeSelectOption } from "./components/ui/native-select";
 import { Label } from "./components/ui/label";
 import { Checkbox } from "./components/ui/checkbox";
-import React, { useEffect, useState } from "react";
+import { ChevronRight, Folder, GitBranch, History, Plus, SlidersHorizontal, Sparkles, Users } from "lucide-react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Dialog } from "./dialog.jsx";
 import { availableNames, ModelSettings, ModelSettingsForm, profileLabel, runModel } from "./setup.jsx";
 
@@ -18,6 +19,8 @@ import { changeRoute, useRoute } from "./navigation";
 
 import { runProjectPath } from "./run-summary";
 import { branchName } from "./review";
+
+const startShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ ↵" : "Ctrl ↵";
 
 function defaultWorkers(profiles) {
   if (!profiles.length) return [];
@@ -37,9 +40,26 @@ function AddAgent({api, names, profiles, onAdd, onClose}) {
 }
 
 export function Brief({ setup, report, checking, checkError, cwd, followup, implementation, api, agentChoice, onSetup, onCreate, perform, busy }) {
+  const goal = useRef(null);
   const [path, setPath] = useState(() => followup ? runProjectPath(followup) : cwd);
+  const folder = useRef(null);
+  // Reveal the project name without changing the editable path or caret.
+  useLayoutEffect(() => {
+    const field = folder.current;
+    const reveal = () => {
+      if (document.activeElement !== field) field.scrollLeft = field.scrollWidth;
+    };
+    reveal();
+    const resize = new ResizeObserver(reveal);
+    resize.observe(field);
+    field.addEventListener("blur", reveal);
+    return () => {
+      resize.disconnect();
+      field.removeEventListener("blur", reveal);
+    };
+  }, [path]);
   const [prompt, setPrompt] = useState("");
-  const [suggestion, setSuggestion] = useState("");
+  const [suggestion, setSuggestion] = useState(null);
   const [original, setOriginal] = useState("");
   const [coordinator, setCoordinator] = useState(agentChoice?.name || setup.coordinator || "");
   const [coordinatorModels, setCoordinatorModels] = useState({});
@@ -124,8 +144,23 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
       setLoadingDestinations(false);
     }
   }
-  const formBusy = busy || Boolean(briefNotice);
+  const formBusy = busy || Boolean(briefNotice) || picking;
   const ready = validLimit && !formBusy && report?.git && path.trim() && prompt.trim() && selectedCoordinator && selectedWorkers.length && (delivery !== "deploy" || destination);
+  const shortcutEnabled = suggestion === null && !fileError && !modal;
+  function startFromPrompt(event) {
+    if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
+        event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    event.preventDefault();
+    if (ready && !event.repeat && shortcutEnabled) event.currentTarget.form.requestSubmit();
+  }
+  function finishSuggestion(accept) {
+    if (accept) {
+      setOriginal(original || prompt);
+      setPrompt(suggestion);
+    }
+    setSuggestion(null);
+    goal.current.focus();
+  }
   const create = (event) => {
     event.preventDefault();
     if (!ready) return;
@@ -142,50 +177,80 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
   };
   return <section className="panel brief">
     <h1 tabIndex={-1}>Start a run</h1>
+    {picking && <Loading top>Choosing files…</Loading>}
+    {loadingDestinations && modal !== "advanced" && <Loading top>Loading destinations…</Loading>}
     <form className="new-run-form" onSubmit={create}>
       <Card className={"goal-composer" + (dragging ? " dragging" : "")}
-        onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); } }}
+        onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(!formBusy); } }}
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
-        onDrop={event => { event.preventDefault(); setDragging(false); addFiles(Array.from(event.dataTransfer.files)); }}>
-        <Label htmlFor="run-goal">What do you want to build?</Label>
-        <Textarea id="run-goal" required rows={4} value={prompt} placeholder="Describe the change you want to make…" onChange={event => setPrompt(event.target.value)} />
-        <FileList names={files.map(file => file.name)} remove={i => setFiles(current => current.filter((_, index) => i !== index))} />
-        {fileError && <p role="alert" className="notice error">{fileError}</p>}
+        onDrop={event => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          setDragging(false);
+          if (!formBusy) addFiles(Array.from(event.dataTransfer.files));
+        }}>
+        <Textarea ref={goal} id="run-goal" required rows={5} value={prompt} aria-label="What do you want to build?"
+          placeholder="What do you want to build?" onChange={event => setPrompt(event.target.value)}
+          onKeyDown={startFromPrompt} />
+        <FileList names={files.map(file => file.name)} disabled={formBusy} remove={i => {
+          setFiles(current => current.filter((_, index) => i !== index));
+          setFileError("");
+        }} />
+        {fileError && <div role="alert" className="notice error"><span>{fileError}</span>
+          <Button variant="ghost" type="button" onClick={() => setFileError("")}>Dismiss</Button></div>}
         {briefError && <p role="alert" className="notice error">{briefError}</p>}
         {briefNotice && <Loading>{briefNotice}</Loading>}
+        {suggestion !== null && <div className="brief-suggestion">
+          <Label>Suggested brief<Textarea rows={4} value={suggestion} onChange={(event) => setSuggestion(event.target.value)} /></Label>
+          <div className="suggestion-actions">
+            <Button variant="ghost" type="button" onClick={() => finishSuggestion(false)}>Dismiss</Button>
+            <Button variant="outline" type="button" disabled={!suggestion.trim()} onClick={() => finishSuggestion(true)}>Use suggestion</Button>
+          </div>
+        </div>}
         <div className="composer-tools">
           <AttachmentButton add={addFiles} busy={formBusy} />
-          <Button variant="outline" type="button" className="text-button" disabled={formBusy || !prompt.trim() || !advisorName}
-            onClick={() => runBriefTask(async () => setSuggestion(await api("/advice", { profile: advisorName, path, prompt, attachments: await encodeAttachments(files) })), "Improving brief…")}>Improve brief</Button>
-          <Button variant="default" className="primary start-run" aria-label="Start run" type="submit" disabled={!ready}>Start run <span aria-hidden="true">↑</span></Button>
+          <Button variant="ghost" type="button" disabled={formBusy || !prompt.trim() || !advisorName || suggestion !== null}
+            onClick={() => runBriefTask(async () => setSuggestion(await api("/advice", { profile: advisorName, path, prompt, attachments: await encodeAttachments(files) })), "Improving brief…")}>
+            <Sparkles aria-hidden="true"/>Improve brief
+          </Button>
+          {original && <Button variant="ghost" type="button" onClick={() => setModal("original")}><History aria-hidden="true"/>Original brief</Button>}
+          <Button variant="default" className="primary start-run" aria-label="Start run" type="submit" disabled={!ready}
+            aria-keyshortcuts={shortcutEnabled ? "Meta+Enter Control+Enter" : undefined}>
+            Start run{shortcutEnabled && <kbd aria-hidden="true">{startShortcut}</kbd>}
+          </Button>
         </div>
       </Card>
-      {original && <Button variant="outline" type="button" className="text-button" onClick={() => setModal("original")}>Original brief</Button>}
-      {suggestion && <div className="answer">
-        <Label>Suggested brief<Textarea rows={4} value={suggestion} onChange={(event) => setSuggestion(event.target.value)} /></Label>
-        <Button variant="outline" type="button" onClick={() => { setOriginal(original || prompt); setPrompt(suggestion); setSuggestion(""); }}>Use suggestion</Button>
-        <Button variant="outline" type="button" onClick={() => setSuggestion("")}>Dismiss</Button>
-      </div>}
-      <div className="project-picker">
-        <Label htmlFor="project-folder">Project folder</Label>
-        <div className="path-controls">
-          <Input id="project-folder" required value={path} spellCheck={false} autoCapitalize="none" onChange={(event) => changePath(event.target.value)} placeholder="/path/to/project" />
-          <Button variant="outline" type="button" disabled={formBusy} onClick={() => runBriefTask(async () => {
-            const folder = await api("/project-folder", {});
-            if (folder) changePath(folder);
-          }, "Choosing a folder…")}>Browse…</Button>
-        </div>
-      </div>
-      {followup && <Label>Target branch<Input value={target} onChange={event => setTarget(event.target.value)} placeholder="Current branch" /></Label>}
       <div className="run-preferences">
-        {names.length ? <Button variant="outline" type="button" className="team-control" onClick={() => setModal("team")} aria-label="Team">
-          <strong>Team</strong><span>{agentCount} {agentCount === 1 ? "agent" : "agents"} · {label(selectedCoordinator)} coordinates</span>
+        <div className="project-picker">
+          <Label htmlFor="project-folder"><Folder aria-hidden="true"/>Project folder</Label>
+          <div className="path-controls">
+            <Input ref={folder} id="project-folder" required value={path} title={path} spellCheck={false} autoCapitalize="none" onChange={(event) => changePath(event.target.value)} placeholder="/path/to/project" />
+            <Button variant="outline" type="button" disabled={formBusy} onClick={() => runBriefTask(async () => {
+              const folder = await api("/project-folder", {});
+              if (folder) changePath(folder);
+            }, "Choosing a folder…")}>Browse…</Button>
+          </div>
+        </div>
+        {followup && <div className="project-picker">
+          <Label htmlFor="target-branch"><GitBranch aria-hidden="true"/>Target branch</Label>
+          <Input id="target-branch" value={target} onChange={event => setTarget(event.target.value)} placeholder="Current branch" />
+        </div>}
+        {names.length ? <Button variant="ghost" type="button" className="team-control" onClick={() => setModal("team")}
+          aria-label="Team" aria-describedby="team-summary" aria-haspopup="dialog">
+          <Users aria-hidden="true"/>Team
+          <span id="team-summary">{agentCount} {agentCount === 1 ? "agent" : "agents"} · {label(selectedCoordinator)} coordinates</span>
+          <ChevronRight aria-hidden="true"/>
         </Button> : checking ? <Loading>Checking local agents…</Loading> : <p>{checkError || "No agents configured yet."} <Button variant="outline" type="button" onClick={onSetup}>Agent setup</Button></p>}
-        <Button variant="outline" type="button" className="team-control" onClick={() => setModal("advanced")} aria-label="Advanced settings">
-          <strong>Advanced settings</strong><span>{delivery === "auto" ? "Auto-land" : delivery === "review" ? "Review before landing" : "Auto-land and deploy"}</span>
+        <Button variant="ghost" type="button" className="team-control" onClick={() => setModal("advanced")}
+          aria-label="Advanced settings" aria-describedby="delivery-summary" aria-haspopup="dialog">
+          <SlidersHorizontal aria-hidden="true"/>Advanced settings
+          <span id="delivery-summary">{delivery === "auto" ? "Auto-land" : delivery === "review" ? "Review before landing" :
+            destination ? "Auto-land and deploy to " + destination : "Choose a destination"}</span>
+          <ChevronRight aria-hidden="true"/>
         </Button>
       </div>
       {!!names.length && !selectedWorkers.length && <p>Select at least one worker.</p>}
+      {!validLimit && modal !== "team" && <p role="alert">Enter a valid subagent limit in Team.</p>}
       {report && !report.git && <p role="alert">Git is required. <Button variant="outline" type="button" onClick={onSetup}>Agent setup</Button></p>}
     </form>
     {(["team","model","add-agent"].includes(modal)) && <Dialog title="Team" onClose={() => { if (modal === "team") setModal(""); }}>
@@ -197,7 +262,7 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
           </Button>
         </div>
         <fieldset className="worker-pool"><legend>Worker pool</legend>
-          <Button type="button" className="add-worker" onClick={() => setModal("add-agent")}>Add agent</Button>
+          <Button type="button" className="add-worker" onClick={() => setModal("add-agent")}><Plus aria-hidden="true"/>Add agent</Button>
           <ol tabIndex={0} aria-label="Workers in this run">{selectedWorkers.map((slot,index) => {
             const {model,effort} = runModel({...setup.profiles[slot.profile],...slot});
             return <li key={slot.key}><div className="worker-pool-heading"><div><strong>{index+1}. {label(slot.profile)}</strong>

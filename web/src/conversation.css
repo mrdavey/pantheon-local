@@ -71,3 +71,10 @@ button.chat-launcher:hover:not(:disabled) { background: var(--muted); border-col
   .chat-progress i { animation: chat-pulse 1.15s ease-in-out infinite alternate; }
   @keyframes chat-pulse { to { opacity: .4; } }
 }
+
+@media (max-width:720px) {
+  button.chat-launcher { width:3.2rem; height:3.2rem; padding:0; background:var(--clay); border-color:var(--clay); color:var(--on-clay); position:relative; }
+  button.chat-launcher svg { width:1.4rem; height:1.4rem; }
+  .chat-launcher span:not(.chat-unread) { display:none; }
+  .chat-launcher .chat-unread { position:absolute; top:.1rem; right:.1rem; background:var(--red); border:2px solid var(--rail); width:.8rem; height:.8rem; }
+}

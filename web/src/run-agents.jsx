@@ -116,7 +116,7 @@ function turnTitle(run, turn) {
   return activityRoles[turn.role] || turn.role;
 }
 
-export function RunAgents({ run, route, api, openMilestone, openMessages }) {
+export default function RunAgents({ run, route, api, openMilestone, openMessages }) {
   const active = run.turns?.some(turn => turn.state === "running" && turn.agent) || false;
   const heading = useRef(null);
   const list = useRef(null);

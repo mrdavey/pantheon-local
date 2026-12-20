@@ -36,7 +36,8 @@ export function AttachmentButton({ add, busy, menu = false, label = "Brief attac
     {menu ? <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild><Button variant="ghost" size="icon" type="button" disabled={busy} aria-label="Attachment options" title="Attachment options"><Plus/></Button></PopoverTrigger>
       <PopoverContent side="top" align="start" aria-label="Attachments"><Button variant="ghost" type="button" onClick={() => {picker.current.click(); setOpen(false);}}><Paperclip/>Attach files</Button></PopoverContent>
-    </Popover> : <Button variant="outline" type="button" className="attach-button" disabled={busy} onClick={() => picker.current.click()}><Paperclip/>Attach files</Button>}
+    </Popover> : <Button variant="ghost" type="button" className="attach-button" disabled={busy} aria-label="Attach files"
+      onClick={() => picker.current.click()}><Paperclip aria-hidden="true"/><span>Attach files</span></Button>}
   </>;
 }
 

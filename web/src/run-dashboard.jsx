@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity, ArrowUpRight, ChartNoAxesCombined, FlaskConical, ListTree, MessageSquare, MessagesSquare, PackageCheck, Users } from "lucide-react";
+import { Activity, ArrowRight, ArrowUpRight, ChartNoAxesCombined, FlaskConical, ListTree, MessageSquare, MessagesSquare, PackageCheck, Users } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { Card } from "./components/ui/card";
 import { Progress } from "./components/ui/progress";
@@ -16,7 +16,7 @@ import { coordinatorStatus, Loading, Status } from "./status";
 import "./run-dashboard.css";
 
 function DashboardCard({ run, tab, title, icon: Icon, children, onNavigate, feed = false }) {
-  return <Card asChild><section className={feed ? "dashboard-card dashboard-feed" : "dashboard-card"} aria-label={title}>
+  return <Card asChild><section className={`dashboard-card dashboard-${tab}${feed ? " dashboard-feed" : ""}`} aria-label={title}>
     <h2><RouteLink reset values={runDestination(run.id, tab)} aria-label={`Open ${title}`} onNavigate={onNavigate}>
       <Icon aria-hidden="true"/>{title}<ArrowUpRight aria-hidden="true"/>
     </RouteLink></h2>
@@ -59,7 +59,7 @@ function DashboardMetrics({ run, api, working }) {
   </>;
 }
 
-const priority = { running: 0, blocked: 1, question: 1, interrupted: 1, pending: 2, committed: 3 };
+const priority = { blocked: 0, question: 0, interrupted: 0, running: 1, pending: 2, committed: 3 };
 
 export function RunDashboard({ run, api, implementations, onOpenChat }) {
   const path = "/runs/" + run.id;
@@ -67,6 +67,7 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
   const finished = tasks.filter(t => t.state === "committed").length;
   const current = [...tasks].sort((a, b) => (priority[a.state] ?? 2) - (priority[b.state] ?? 2) ||
     (b.completed_at || 0) - (a.completed_at || 0));
+  const attention = current.find(t => ["blocked", "question", "interrupted"].includes(t.state));
   const active = (run.turns || []).filter(t => t.state === "running" && !["eval", "release"].includes(t.role));
   const chat = (run.conversation || []).filter(m => m.text).reverse();
   const candidates = (run.candidates || []).filter(c => (c.round || 1) === (run.round || 1));
@@ -84,6 +85,21 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
   // Stable sort preserves roster order within each group as turns start and finish.
   agents.sort((a, b) => Number(b.state === "running") - Number(a.state === "running"));
   return <section className="run-dashboard" aria-label="Run dashboard">
+    {run.state === "review" && <div className="review-ready">
+      <PackageCheck aria-hidden="true"/>
+      <strong>{implementations.length
+        ? (implementations.length === 1 ? "Implementation ready for review" : implementations.length + " implementations ready for review")
+        : "Results ready for review"}</strong>
+      <Button asChild variant="default" className="primary">
+        <RouteLink reset values={runDestination(run.id, implementations.length ? "implementations" : "experiment")}>
+          {implementations.length ? "Review work" : "Review results"}<ArrowRight aria-hidden="true"/>
+        </RouteLink>
+      </Button>
+    </div>}
+    {attention && <div className="dashboard-attention">
+      <div><span>Needs attention</span><strong>{shortSummary(attention.goal) || attention.id}</strong><Status state={attention.state}/></div>
+      <RouteLink reset values={{...runDestination(run.id, "milestones"), milestone:attention.id}}>View milestone <ArrowUpRight aria-hidden="true"/></RouteLink>
+    </div>}
     <DashboardCard run={run} title="Milestones" tab="milestones" icon={ListTree}>
       {tasks.length ? <>
         <div className="dashboard-progress"><strong>{finished} / {tasks.length}</strong> complete</div>
@@ -91,7 +107,10 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
         <Entries run={run} tab="milestones" title="milestones" rows={current.map(t => ({
           id:t.id, details:{milestone:t.id}, text:shortSummary(t.goal) || t.id, state:t.state
         }))}/>
-      </> : <p>{run.question || "No milestones yet."}</p>}
+      </> : <div className="pending-plan">
+        <p>No milestones yet.</p>
+        {run.input.prompt && <blockquote>{shortSummary(run.input.prompt, 180)}</blockquote>}
+      </div>}
     </DashboardCard>
     <DashboardCard run={run} title="Metrics" tab="metrics" icon={ChartNoAxesCombined}>
       <DashboardMetrics run={run} api={api} working={active.length}/>

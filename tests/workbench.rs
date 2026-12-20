@@ -132,6 +132,14 @@ impl Harness {
         self.b.close_window()?;
         self.b.switch(&old[0])
     }
+    fn capture(&self, view: &str) -> Result<()> {
+        if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
+            let size = if self.mobile { "mobile" } else { "desktop" };
+            self.b
+                .screenshot(&std::path::PathBuf::from(dir).join(format!("{view}-{size}.png")))?;
+        }
+        Ok(())
+    }
     fn no_overflow(&self) -> Result<()> {
         ensure!(
             self.b.eval(
@@ -179,6 +187,8 @@ fn color_and_keyboard(h: &Harness) -> Result<()> {
     if !h.mobile {
         ensure!(h.b.eval("const centers = ['.local-indicator','.appearance select'].map(s => {const r=document.querySelector(s).getBoundingClientRect();return r.y+r.height/2}); return Math.max(...centers)-Math.min(...centers) <= 1",vec![])? == true, "header controls have different centerlines");
     }
+    h.button("Set up new agent").visible()?;
+    h.capture("setup")?;
     h.b.label("Appearance").select("system")?;
     for scheme in ["dark", "light"] {
         h.b.cdp("Emulation.setEmulatedMedia",json!({"features":[{"name":"prefers-color-scheme","value":scheme},{"name":"prefers-reduced-motion","value":"reduce"}]}))?;
@@ -190,6 +200,9 @@ fn color_and_keyboard(h: &Harness) -> Result<()> {
                 .then_some(()))
         })?;
         h.no_overflow()?;
+        if scheme == "light" {
+            h.capture("setup-light")?;
+        }
     }
     h.goto()?;
     h.b.role("heading", "Agent setup").visible()?;
@@ -323,6 +336,10 @@ fn run_form(h: &Harness) -> Result<()> {
     h.click("Runs")?;
     h.b.label("Project folder")
         .value(folder.to_str().unwrap())?;
+    until("folder name visible at the end of a long path", || {
+        Ok((h.b.eval("const el=document.querySelector('#project-folder');return el.scrollWidth-el.clientWidth-el.scrollLeft <= 1",vec![])? == true).then_some(()))
+    })?;
+    h.capture("composer")?;
     h.click("Team")?;
     h.click("Add agent")?;
     h.b.label("Harness").visible()?;
@@ -449,6 +466,7 @@ fn export(h: &Harness) -> Result<()> {
         h.click("Add to pool")?;
         b.text(&format!("{}. {worker}", index + 1)).visible()?;
     }
+    h.capture("worker-pool")?;
     h.click("Done")?;
     h.click("Advanced settings")?;
     b.label("Delivery").value("auto")?;
@@ -466,7 +484,16 @@ fn export(h: &Harness) -> Result<()> {
             .contains("Keep quotes private")
             .then_some(()))
     })?;
+    let suggestion = b.label("Suggested brief");
+    let advice = suggestion.property("value")?;
+    suggestion.fill("")?;
+    h.button("Use suggestion").enabled(false)?;
+    suggestion.fill(advice.as_str().unwrap())?;
+    b.label("What do you want to build?").focus()?;
+    b.shortcut("\u{e007}")?;
+    h.button("Use suggestion").enabled(true)?;
     h.click("Use suggestion")?;
+    b.label("What do you want to build?").focused()?;
     b.eval(r#"const dt=new DataTransfer(); dt.items.add(new File(["brief evidence"],"scope.md",{type:"text/plain"}));
         document.querySelector('.goal-composer').dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}));"#, vec![])?;
     h.click("Remove scope.md")?;
@@ -475,12 +502,15 @@ fn export(h: &Harness) -> Result<()> {
     h.button("Remove scope.md").visible()?;
     b.text("Original brief").click()?;
     h.click("Restore original")?;
-    h.click("Start run")?;
+    b.label("What do you want to build?").focus()?;
+    b.shortcut("\u{e007}")?;
     b.role("heading", "Quote export").visible()?;
     ensure!(h.button("Dashboard").attr("aria-pressed")? == "true");
     ensure!(b.url()?.contains("tab=dashboard"));
     b.reload()?;
     b.label("Run dashboard").visible()?;
+    b.label("Who can view quotes?").fill("draft")?;
+    h.capture("question")?;
     let saved = h.svc.get("/runs")?[0].clone();
     ensure!(saved["input"]["attachments"][0]["name"] == "scope.md");
     let job = h
@@ -503,6 +533,7 @@ fn export(h: &Harness) -> Result<()> {
     h.click("Close dialog")?;
     b.role("dialog", "Coordinator chat").absent()?;
     h.click("Milestones")?;
+    b.label("Who can view quotes?").value("draft")?;
     b.label("Who can view quotes?").fill("private")?;
     h.click("Send answer")?;
     let completed = h.svc.wait_state(&common::run_path(&saved)?, "review")?;
@@ -567,6 +598,12 @@ fn export(h: &Harness) -> Result<()> {
     h.button("Implementations").visible()?;
     b.xpath("//button[@data-task='timing']//*[@aria-label='Milestone 3']")
         .visible()?;
+    if std::env::var_os("SWARM_TEST_SCREENSHOTS").is_some() {
+        h.click("Map")?;
+        b.label("Assignment map, scroll to pan").visible()?;
+        h.capture("milestone-map")?;
+        h.click("Table")?;
+    }
     h.click("Implementations")?;
     b.xpath("//section[@aria-label='Successful implementations']//span[.='Superseded']")
         .absent()?;
@@ -621,6 +658,10 @@ fn export(h: &Harness) -> Result<()> {
     let latest = b.xpath("//section[@aria-label='Successful implementations']/article[1]/header");
     latest.xpath(".//span[.='Passed']").visible()?;
     latest.xpath(".//span[.='Landed']").visible()?;
+    if std::env::var_os("SWARM_TEST_SCREENSHOTS").is_some() {
+        h.loading_bar().absent()?;
+        h.capture("landed-implementation")?;
+    }
     b.xpath("//strong[.='Implementation landed']").absent()?;
     let run = h.svc.get("/runs")?;
     ensure!(run[0]["detail"] == git(&project, &["rev-parse", "HEAD"])?);
@@ -719,6 +760,7 @@ fn compare(h: &Harness) -> Result<()> {
     let outcome = b.role("group", "Experiment decision");
     outcome.contains("Landed")?;
     outcome.contains("balanced")?;
+    h.capture("experiment")?;
     h.click("View decision details")?;
     b.role("heading", "Why this decision?").visible()?;
     valid_commit(b)?;
@@ -1116,6 +1158,10 @@ fn blocked_milestone(h: &Harness) -> Result<()> {
     h.b.label("Turn log").visible()?;
     h.b.key("\u{e00c}")?;
     h.click("Close dialog")?;
+    h.click("Dashboard")?;
+    h.b.role("link", "View milestone").click()?;
+    ensure!(h.b.url()?.contains("milestone=recover-export"));
+    h.click("Close dialog")?;
     h.b.xpath("//button[contains(.,'Needs you') and contains(.,'1')]")
         .click()?;
     h.b.role("heading", "recover-export").visible()?;
@@ -1263,13 +1309,7 @@ fn turn_activity(h: &Harness) -> Result<()> {
     usage.xpath(".//dt[.='Tokens']").visible()?;
     ensure!(!log.text_content()?.contains("private-fixture"));
     log.contains("Time unavailable")?;
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
-        h.b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "log-mobile.png"
-        } else {
-            "log-desktop.png"
-        }))?;
-    }
+    h.capture("log")?;
     h.button("Older").focus()?;
     h.b.key("\u{e007}")?;
     first.contains("Earlier message 30")?;
@@ -1460,13 +1500,7 @@ fn run_agents(h: &Harness) -> Result<()> {
         const button = title.closest("button");
         return button.getBoundingClientRect().bottom >= button.querySelector("time").getBoundingClientRect().bottom;
     "#, vec![])? == true, "the timestamp extends outside its log header");
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
-        h.b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "agents-mobile.png"
-        } else {
-            "agents-desktop.png"
-        }))?;
-    }
+    h.capture("agents")?;
     h.proxy.inject(Once::RawLogFailure);
     h.click("Raw log")?;
     h.b.role("alert", "").contains("Temporarily unavailable")?;
@@ -1882,6 +1916,7 @@ fn run_dashboard(h: &Harness) -> Result<()> {
     board.contains("Settled tokens")?;
     board.contains("Elapsed")?;
     board.contains("Agents working")?;
+    h.capture("dashboard")?;
     h.button("Settled token breakdown").focus()?;
     b.key("\u{e007}")?;
     b.xpath("//dt[.='Uncategorized']/following-sibling::dd")
@@ -1890,13 +1925,10 @@ fn run_dashboard(h: &Harness) -> Result<()> {
     b.xpath("//section[@aria-label='Metrics']")
         .contains(&review["tokens"].as_u64().unwrap().to_string())?;
     h.no_overflow()?;
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
-        b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "dashboard-mobile.png"
-        } else {
-            "dashboard-desktop.png"
-        }))?;
-    }
+    b.role("link", "Review work").click()?;
+    b.label("Successful implementations").visible()?;
+    b.eval("history.back()", vec![])?;
+    board.visible()?;
     let trend =
         board.xpath(".//*[@role='img' and contains(@aria-label,'Cumulative reported usage')]");
     trend.visible()?;
@@ -2039,14 +2071,11 @@ fn runs_navigation(h: &Harness) -> Result<()> {
     h.b.label("All runs").visible()?;
     h.b.xpath("//nav[contains(@class,'run-nav')]//button[contains(@class,'run-settings-button')]")
         .absent()?;
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
-        h.b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "runs-index-mobile.png"
-        } else {
-            "runs-index-desktop.png"
-        }))?;
-    }
+    h.capture("runs-index")?;
     h.button("New run").visible()?;
+    if h.mobile {
+        ensure!(h.b.eval("const t=document.querySelector('.runs-index table'); return t.offsetWidth <= t.parentElement.clientWidth && [...t.tBodies[0].rows[0].cells].every(c => c.getBoundingClientRect().right <= innerWidth)",vec![])? == true, "Run data requires horizontal scrolling");
+    }
     h.click("New run")?;
     h.b.role("heading", "Start a run").visible()?;
     h.b.eval("history.back()", vec![])?;
@@ -2055,16 +2084,32 @@ fn runs_navigation(h: &Harness) -> Result<()> {
         h.b.eval("return Array.from(document.querySelectorAll('.runs-index tbody a'), el=>el.textContent)",vec![])
     };
     ensure!(titles()? == json!(["Build the team export", "Quote export"]));
-    h.click("Run")?;
+    h.click("Waiting")?;
+    ensure!(titles()? == json!(["Quote export"]));
+    h.b.reload()?;
+    h.button("Waiting").visible()?;
+    ensure!(titles()? == json!(["Quote export"]));
+    h.click("Landed")?;
+    h.b.text("No matching runs.").visible()?;
+    h.click("Clear filters")?;
     ensure!(titles()? == json!(["Build the team export", "Quote export"]));
-    h.click("Run")?;
+    if h.mobile {
+        h.b.label("Sort runs by").select("title")?;
+    } else {
+        h.click("Run")?;
+    }
+    ensure!(titles()? == json!(["Build the team export", "Quote export"]));
+    h.click(if h.mobile { "Sort descending" } else { "Run" })?;
     ensure!(titles()? == json!(["Quote export", "Build the team export"]));
-    h.click("Run")?;
-    ensure!(
-        h.b.xpath("//th[button[contains(.,'Run')]]")
-            .attr("aria-sort")?
-            == "ascending"
-    );
+    h.click(if h.mobile { "Sort ascending" } else { "Run" })?;
+    ensure!(titles()? == json!(["Build the team export", "Quote export"]));
+    if !h.mobile {
+        ensure!(
+            h.b.xpath("//th[button[contains(.,'Run')]]")
+                .attr("aria-sort")?
+                == "ascending"
+        );
+    }
     let on_divider = r#"
         const rail = document.querySelector('.sidebar').getBoundingClientRect();
         const toggle = document.querySelector('.rail-toggle').getBoundingClientRect();
@@ -2212,13 +2257,7 @@ fn delete_from_settings(h: &Harness) -> Result<()> {
     h.b.text("Preview unavailable.").visible()?;
     ensure!(h.b.eval("return document.querySelector('.run-brief-dialog').clientWidth > document.querySelector('.run-settings-dialog').clientWidth", vec![])? == true);
     h.no_overflow()?;
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
-        h.b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "run-settings-mobile.png"
-        } else {
-            "run-settings-desktop.png"
-        }))?;
-    }
+    h.capture("run-settings")?;
     h.b.key("\u{e00c}")?;
     h.b.role("dialog", "Run settings").visible()?;
     h.click("Close dialog")?;
@@ -2369,13 +2408,9 @@ fn assignment_map(h: &Harness) -> Result<()> {
         .visible()?;
     h.button("Explain this").visible()?;
     h.click("Close dialog")?;
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
+    if std::env::var_os("SWARM_TEST_SCREENSHOTS").is_some() {
         view.focus()?;
-        b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "map-mobile.png"
-        } else {
-            "map-desktop.png"
-        }))?;
+        h.capture("map")?;
     }
     b.label("Recent run activity").absent()?;
     h.click("Agents")?;
@@ -2430,9 +2465,20 @@ fn run_metrics(h: &Harness) -> Result<()> {
     )?;
     h.click("Metrics")?;
     h.loading_bar().contains("Loading usage…")?;
+    let tabs_y = || {
+        b.eval(
+            "return document.querySelector('.run-tabs').getBoundingClientRect().y + scrollY",
+            vec![],
+        )
+    };
+    let loading_y = tabs_y()?;
     b.eval("window.releaseMetrics()", vec![])?;
     h.button("Retry metrics").visible()?;
     h.loading_bar().absent()?;
+    ensure!(
+        loading_y == tabs_y()?,
+        "Finishing a load moved the run navigation"
+    );
     h.click("Retry metrics")?;
     let tokens = b.xpath("//dt[.='Tokens used']/following-sibling::dd");
     let active_agents = b.xpath("//dt[.='Agents working']/following-sibling::dd");
@@ -2498,16 +2544,12 @@ fn run_metrics(h: &Harness) -> Result<()> {
     b.key("\u{e007}")?;
     b.xpath("//th[.='Through']").visible()?;
     b.text("Chart data").click()?;
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
+    if std::env::var_os("SWARM_TEST_SCREENSHOTS").is_some() {
         b.eval(
             "document.querySelector('.run-metrics').scrollIntoView();",
             vec![],
         )?;
-        b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "metrics-mobile.png"
-        } else {
-            "metrics-desktop.png"
-        }))?;
+        h.capture("metrics")?;
     }
     h.click("Milestones")?;
     b.eval(
@@ -2845,13 +2887,7 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     b.role("log", "Coordinator conversation")
         .contains("The notes ask to measure receipt latency.")?;
     h.no_overflow()?;
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
-        b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "chat-tab-mobile.png"
-        } else {
-            "chat-tab-desktop.png"
-        }))?;
-    }
+    h.capture("chat-tab")?;
     b.eval("history.back()", vec![])?;
     b.role("dialog", "Coordinator chat").visible()?;
     minimize.click()?;
@@ -2903,13 +2939,7 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
         "loading strip should span the top of the viewport and follow the motion preference"
     );
     h.no_overflow()?;
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
-        b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "milestone-loading-mobile.png"
-        } else {
-            "milestone-loading-desktop.png"
-        }))?;
-    }
+    h.capture("milestone-loading")?;
     let chat_tab = h.button("Coordinator chat tab");
     until("pending milestone request in the URL", || {
         let url = b.url()?;
@@ -2981,13 +3011,7 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     h.click("Completed")?;
     b.xpath("//table[@aria-label='Milestones']/tbody/tr[1][td/button[@data-task='export']]/td/time[@datetime]").visible()?;
     h.click("Kanban")?;
-    if let Some(dir) = std::env::var_os("SWARM_TEST_SCREENSHOTS") {
-        b.screenshot(&std::path::PathBuf::from(dir).join(if h.mobile {
-            "kanban-mobile.png"
-        } else {
-            "kanban-desktop.png"
-        }))?;
-    }
+    h.capture("kanban")?;
     h.click("Agents")?;
     h.click("Activity Log")?;
     b.label("Search activity").fill("timing")?;
@@ -3028,3 +3052,73 @@ scenario!(
     mobile_milestone_proposals,
     full_chat_and_task_proposal
 );
+
+fn jump_to(h: &Harness) -> Result<()> {
+    let b = &h.b;
+    let run = h.svc.post("/runs", &json!({"path":h.repo("paper-trail")?, "prompt":"Add quote export","coordinator":"first","workers":["writer"]}))?;
+    let path = common::run_path(&run)?;
+    h.svc.wait_state(&path, "question")?;
+    h.goto()?;
+    h.click("New run")?;
+    let prompt = b.label("What do you want to build?");
+    if std::env::var_os("SWARM_TEST_SCREENSHOTS").is_some() {
+        b.label("Project folder").fill("/projects/quotes")?;
+        prompt.fill("Add a CSV export for open quotes. Include the quote number, customer and total. Keep private quotes out of the export and add a regression test.")?;
+        h.capture("new-run")?;
+    }
+    prompt.fill("Keep my unfinished prompt")?;
+    b.shortcut("k")?;
+    let search = b.label("Find a run or view");
+    search.focused()?;
+    search.fill("missing project")?;
+    b.text("No matching runs or views.").visible()?;
+    b.key("\u{e007}")?;
+    b.key("\u{e00c}")?;
+    prompt.focused()?;
+    prompt.value("Keep my unfinished prompt")?;
+    if h.mobile {
+        h.button("Jump to").tap()?;
+    } else {
+        h.click("Jump to")?;
+    }
+    search.focused()?;
+    h.capture("jump")?;
+    search.fill("PAPER trail")?;
+    b.key("\u{e007}")?;
+    b.label("Run dashboard").visible()?;
+    if !h.mobile {
+        // Check either side of the sidebar breakpoint with the run actions present.
+        for width in [320, 720, 721, 900] {
+            b.cdp(
+                "Emulation.setDeviceMetricsOverride",
+                json!({"width":width, "height":780, "deviceScaleFactor":1, "mobile":false}),
+            )?;
+            let fits = b.eval(
+                r#"
+                const header = document.querySelector(".workbench-header");
+                const right = header.querySelector("select").getBoundingClientRect().right;
+                return [header.scrollWidth, right, innerWidth];
+            "#,
+                vec![],
+            )?;
+            ensure!(
+                fits[0].as_f64() <= fits[2].as_f64() && fits[1].as_f64() <= fits[2].as_f64(),
+                "Header overflow at {width}px: {fits}"
+            );
+        }
+        b.cdp("Emulation.clearDeviceMetricsOverride", json!({}))?;
+    }
+    h.click("Jump to")?;
+    search.fill("agent")?;
+    b.key("\u{e015}")?;
+    b.key("\u{e007}")?;
+    b.label("Agent views").visible()?;
+    ensure!(b.url()?.contains("tab=agents"));
+    b.eval("history.back()", vec![])?;
+    b.label("Run dashboard").visible()?;
+    b.eval("history.back()", vec![])?;
+    prompt.value("Keep my unfinished prompt")?;
+    ensure!(h.svc.get("/runs")?.as_array().unwrap().len() == 1);
+    h.no_overflow()
+}
+scenario!(desktop_jump_to, mobile_jump_to, jump_to);

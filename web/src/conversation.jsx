@@ -292,13 +292,13 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
         {!expanded && <div className="dock-profile">{coordinatorDetails}</div>}
       </form>
     </section>}</div>
-    {!expanded && <Button variant="outline" ref={launcher} type="button" className="chat-launcher"
+    {!expanded && <Button variant="outline" ref={launcher} type="button" className="chat-launcher" aria-label="Coordinator chat" title="Coordinator chat"
       aria-description={unread ? "New reply" : undefined} aria-expanded={open} aria-controls={panelId}
       aria-haspopup="dialog" onClick={() => {
         if (open) close();
         else { activated.current = true; setOpen(true); }
       }}>
-      <MessageSquare aria-hidden="true" />Coordinator chat{unread && <span className="chat-unread" aria-hidden="true" />}
+      <MessageSquare aria-hidden="true" /><span>Coordinator chat</span>{unread && <span className="chat-unread" aria-hidden="true" />}
     </Button>}
   </div>;
 }

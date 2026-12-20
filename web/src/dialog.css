@@ -3,8 +3,6 @@
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.2rem; }
 .dialog-heading h2 { margin: 0; }
 
-.run-nav-row { min-width: 0; }
-.run-nav-row .run-name { overflow: hidden; text-overflow: ellipsis; max-width: 100%; white-space: nowrap; }
 .run-settings-button { display: inline-grid; place-items: center; width: 2.75rem; min-height: 2.75rem; padding: .5rem; }
 .settings-details { display: grid; grid-template-columns: auto minmax(0,1fr); gap: .5rem 1rem; }
 .settings-details dt { color: var(--muted); }
@@ -12,7 +10,6 @@
 .settings-title { font-weight: 650; overflow-wrap: anywhere; }
 .settings-delete { padding-top: 1rem; margin-top: 1rem; border-top: 1px solid var(--line); }
 .workbench-dialog button.danger { color: var(--red, #a52b26); }
-@media (max-width: 760px) { .run-nav-row { flex: 0 0 min(82vw, 16rem); } }
 
 .workbench-dialog.run-brief-dialog { width:min(58rem, calc(100% - 1.5rem)); max-width:none; max-height:90dvh; }
 .view-brief { margin-top:.8rem; }

@@ -1,3 +1,4 @@
+import { Inbox as InboxIcon } from "lucide-react";
 import { useRoute, changeRoute } from "./navigation";
 import { Card } from "./components/ui/card";
 import { Badge } from "./components/ui/badge";
@@ -32,10 +33,10 @@ export function Inbox({ runs, act, open, busy }) {
   const active = items.filter(activeInboxItem);
   const past = items.filter(item => !activeInboxItem(item));
   const card = ({ run, issue, type }) => <InboxItem key={run.id + type + issue.id} {...{ run, issue, type, act, open, busy }} />;
-  return <section className="panel">
+  return <section className="panel inbox-page">
     <h1 tabIndex={-1}>Needs you</h1>
     {route.project && <Button variant="outline" onClick={() => changeRoute({project:null})}>Show all projects</Button>}
-    {active.length ? active.map(card) : <p>No open questions or blockers in your inbox.</p>}
+    {active.length ? active.map(card) : <div className="empty-inbox"><InboxIcon aria-hidden="true"/><p>No open questions or blockers in your inbox.</p></div>}
     {past.length > 0 && <><Button variant="outline" aria-expanded={history} onClick={() => setHistory(!history)}>{history ? "Hide history" : "Show history"}</Button>
       {history && <section aria-label="Inbox history">{past.map(card)}</section>}</>}
   </section>;

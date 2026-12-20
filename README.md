@@ -31,14 +31,18 @@ Below the link, the terminal shows the run ID, status, number of agents working,
 ### Start a run
 
 1. Configure your agent in its CLI or Hermes Desktop. Open **Runs → + New run** (or **Runs** for your first run), describe the goal, and attach any reference files. A new team starts with one coordinator and three workers. Under **Team**, use **Add agent** to choose a harness, model ID, and thinking effort. Add or remove workers to set the team size. Each agent has its own settings, even when several use the same harness.
-2. Confirm the project folder (it defaults to the folder where you ran `swarm open`), then select **Start run**.
-3. Answer any planning questions. Workers start as soon as the plan is ready. Follow assignments in **Milestones → Map** and monitor usage in **Metrics**. Pantheon runs the coordinator’s acceptance checks automatically when the milestones finish. Passing work auto-lands when your target branch has clean tracked files and the merge can preserve local files unless you choose **Review before landing** in **Advanced settings**. After landing, Pantheon moves the run’s worker folder to Trash. [First run and troubleshooting](docs/getting-started.md)
+2. Confirm the project folder (it defaults to the folder where you ran `swarm open`), then select **Start run**. From the prompt, press **⌘ Enter** on macOS or **Ctrl Enter** on Linux to start a ready run.
+3. Answer planning questions on **Dashboard** or **Milestones**. Workers start as soon as the plan is ready. Follow assignments in **Milestones → Map** and monitor usage in **Metrics**. Pantheon runs the coordinator’s acceptance checks automatically when the milestones finish. Passing work auto-lands when your target branch has clean tracked files and the merge can preserve local files unless you choose **Review before landing** in **Advanced settings**. After landing, Pantheon moves the run’s worker folder to Trash. [First run and troubleshooting](docs/getting-started.md)
 
-**Runs** lists all runs with sortable status, milestone completion, settled token counts, and start times. Search by run name or project folder and filter by status. Select a row to open its workspace, then use the browser’s Back button to return to the filtered list. Collapse the sidebar with the divider button to see each recent run’s initials and status dot. The dot becomes a spinner while an agent is working. Hover over or focus a shortcut for the full run name and status. Rename any run in **Run settings → Run name**. Open the project from the run title, or use **Run settings → Workspace** for the working folder, target branch, and full brief. Run tabs, milestones, and filtered activity and metrics views have their own URLs. Bookmarks reopen in an authenticated workbench session on the same local server.
+### Find work
+
+Use **Jump to** in the header or press **⌘ K** on macOS or **Ctrl K** on Linux. Find a run by title, project path, ID or status. While a run is open, type a view name such as “Activity Log”. Use ↑ and ↓ to select a result, Enter to open it or Escape to return to your draft.
+
+**Runs** groups work into **Active**, **Waiting**, **Landed** and **Stopped**. Choose **Waiting** to find questions, blockers, budget holds and work ready for review. Search by name, project or ID, or select an exact status. Click a column heading to sort. On narrow screens use **Sort by** and the direction button. Select a row to open its workspace, then use the browser’s Back button to return to the filtered list. Collapse the sidebar with the divider button to see each recent run’s initials and status dot. The dot becomes a spinner while an agent is working. Hover over or focus a shortcut for the full run name and status. Rename any run in **Run settings → Run name**. Open the project from the run title, or use **Run settings → Workspace** for the working folder, target branch, and full brief. Run tabs, milestones, and filtered activity and metrics views have their own URLs. Bookmarks reopen in an authenticated workbench session on the same local server.
 
 ## Screenshot walkthrough
 
-These screenshots follow a sample quote-export project from brief to landed commit. The final example shows a separate search experiment.
+These screens use local fixture agents to show a quote export and a separate search experiment.
 
 ### 1. Start with a brief
 
@@ -48,21 +52,21 @@ Describe the change and choose the Git project that should receive it.
 
 ### 2. Configure the worker pool
 
-Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’s harness, model, and thinking effort. In this example, the two Codex workers use different models. Select **Settings** beside a worker to change just that agent. Choose **Done**, then **Start run**. The coordinator uses its profile name with a coordinator suffix, such as `codex-coordinator`. Native workers get names such as `codex-scout`. Before planning, Pantheon checks the team and reports any model or effort corrections in coordinator chat.
+Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’s harness, model, and thinking effort. The example uses two workers, `writer` and `second`. Select **Settings** beside a worker to change just that agent. Choose **Done**, then **Start run**. The coordinator uses its profile name with a coordinator suffix, such as `codex-coordinator`. Native workers get names such as `codex-scout`. Before planning, Pantheon checks the team and reports any model or effort corrections in coordinator chat.
 
-![Team dialog with Hermes coordinating two Codex workers, each with its own model, thinking effort, and Settings button](docs/screenshots/worker-pool.png)
+![Team dialog with a coordinator and two independently configurable workers](docs/screenshots/worker-pool.png)
 
-Runs open on **Dashboard**. See active milestones, settled tokens, elapsed time and recent messages. Scroll a list to **See all**, or select a row to open that entry. Dashboard and Metrics share the run clock.
+Runs open on **Dashboard**. Answer questions here, open a blocked milestone, or use **Review work** to inspect a passing implementation before landing. The dashboard also shows milestone progress, settled tokens, elapsed time and recent messages. Scroll a list to **See all**, or select a row to open that entry. Dashboard and Metrics share the run clock.
 
 ![Quote-export dashboard showing milestone progress, settled tokens, elapsed time, working agents, and recent activity](docs/screenshots/run-dashboard.png)
 
 ### 3. Talk to the coordinator during a run
 
-Open **Coordinator chat** and type a question or request. You can keep sending while a reply is in progress. Codex can take plain-text follow-ups in the active chat turn. Other coordinators process follow-ups in order, as do messages with attachments or linked evidence. Here, asking “Add a timing milestone” produces a proposal to measure the export after it’s ready. Review the milestone, then select **Add to run** to accept it and add its check to the suite.
+Open **Coordinator chat** and type a question or request. You can keep sending while a reply is in progress. Codex can take plain-text follow-ups in the active chat turn. Other coordinators process follow-ups in order, as do messages with attachments or linked evidence. In this example, the coordinator reads a timing request from an attached file. Asking “Add a timing milestone” produces a proposal to measure the export after it’s ready. Review the milestone, then select **Add to run** to accept it and add its check to the suite.
 
 Open **Agent messages** to follow the team’s exchanges and see who received each message. Select **Map** to see directed message counts across the run. Select a connection to read all messages between those agents in both directions. Use **Earlier messages** to load more. In **Agents → Output**, open or highlight a message to keep your place. **Show newer output** returns to the latest page. [Agent messaging guide](docs/architecture.md#agent-messages)
 
-![Coordinator chat showing the timing request, the proposed milestone assigned to the writer, its dependency on the quote export, and the Add to run button](docs/screenshots/coordinator-chat.png)
+![Coordinator chat with an attached work note and a reply about measuring latency](docs/screenshots/coordinator-chat.png)
 
 ### 4. Follow the work in Milestones → Map
 
@@ -78,7 +82,7 @@ In **Metrics → Usage by agent and model**, click a row to see its settled toke
 
 In **Metrics**, the steps in the chart show cumulative token use over the run. Filter by agent, model, role, or time range to investigate a jump. If a turn has no price, **Fetch token prices** requests the rates needed to estimate its cost.
 
-![Metrics showing the token chart for the quote-export run, agent and model filters, and the option to fetch missing prices](docs/screenshots/run-metrics.png)
+![Metrics showing agent and model filters, token use, estimated cost and the option to fetch missing prices](docs/screenshots/run-metrics.png)
 
 ### 6. Review the landed implementation
 

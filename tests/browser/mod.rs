@@ -199,6 +199,21 @@ impl Browser {
         self.post("actions",json!({"actions":[{"type":"key","id":"keyboard","actions":[{"type":"keyDown","value":value},{"type":"keyUp","value":value}]}]}))?;
         Ok(())
     }
+    pub fn shortcut(&self, key: &str) -> Result<()> {
+        let modifier = if cfg!(target_os = "macos") {
+            '\u{e03d}'
+        } else {
+            '\u{e009}'
+        };
+        self.post(
+            "actions",
+            json!({"actions":[{"type":"key","id":"keyboard","actions":[
+                {"type":"keyDown","value":modifier},{"type":"keyDown","value":key},
+                {"type":"keyUp","value":key},{"type":"keyUp","value":modifier}
+            ]}]}),
+        )?;
+        Ok(())
+    }
     pub fn windows(&self) -> Result<Vec<String>> {
         Ok(serde_json::from_value(self.get("window/handles")?)?)
     }
