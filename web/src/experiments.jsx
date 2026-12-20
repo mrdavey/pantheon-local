@@ -19,7 +19,7 @@ import { runTitle, activeInboxItem, inboxItems, canRetryMilestone, retryTokens }
 import React, { useEffect, useState } from "react";
 import { RecipeEditor, branchName } from "./review.jsx";
 
-export const title = implementationLabel;
+const title = implementationLabel;
 const number = (value) => new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 }).format(value);
 const when = (value) => new Date(value).toLocaleString();
 const rounds = (run) => [...new Set([run.round || 1, ...(run.candidates || []).map((c) => c.round || 1)])].sort((a, b) => a - b);

@@ -235,14 +235,20 @@ pub(super) fn retry_rejected_replacement(
         return false;
     };
     let review = &r["failure_log"][report];
-    if review["retried_decision"] != true || review["task"] != turn["task"] {
+    if review["retried_decision"] != true {
         return false;
     }
     let Some(task_index) = find(&r["tasks"], target) else {
         return false;
     };
     let task = &r["tasks"][task_index];
-    if task_index < num(&r["task_start"]) as usize
+    // Older runs only recorded the last observation of the rejected batch.
+    let reviewed = review["decision_blockers"].as_array().map_or_else(
+        || review["task"] == turn["task"],
+        |ids| ids.contains(&task["failure_observation"]),
+    );
+    if !reviewed
+        || task_index < num(&r["task_start"]) as usize
         || task["state"] != "blocked"
         || num(&task["automatic_retries"]) != 0
         || num(&task["replacement_depth"]) >= 2

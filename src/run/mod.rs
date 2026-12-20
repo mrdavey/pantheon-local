@@ -574,10 +574,7 @@ impl Engine {
             !from_target && !yes(&input["skip_init"]),
         )?;
         if !s(&input, "target").is_empty() {
-            repo.target = format!(
-                "refs/heads/{}",
-                s(&input, "target").trim_start_matches("refs/heads/")
-            );
+            repo.target = project::branch_ref(s(&input, "target"));
             let head = project::target_head(&repo.root, &repo.target)?;
             if from_target {
                 if let Some(landed) = input["verification_of"]["commit"].as_str() {

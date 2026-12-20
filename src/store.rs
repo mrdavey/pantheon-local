@@ -15,8 +15,35 @@ use launcher::RunSummary;
 pub struct Store(Mutex<Database>);
 struct Database {
     conn: Connection,
-    scheduled: HashSet<String>,
+    schedule: Schedule,
     summaries: HashMap<String, RunSummary>,
+}
+
+#[derive(Default)]
+struct Schedule {
+    active: HashSet<String>,
+    measuring: HashSet<String>,
+}
+
+impl Schedule {
+    fn update(&mut self, id: &str, run: &Value) {
+        self.remove(id);
+        if scheduled(run) {
+            self.active.insert(id.into());
+            if !crate::run::a(&run["input"]["recipe"]["cases"]).is_empty()
+                && crate::run::a(&run["turns"])
+                    .iter()
+                    .any(|t| t["role"] == "eval" && t["state"] == "running")
+            {
+                self.measuring.insert(id.into());
+            }
+        }
+    }
+
+    fn remove(&mut self, id: &str) {
+        self.active.remove(id);
+        self.measuring.remove(id);
+    }
 }
 
 const PRUNE_EVENTS: &str = "DELETE FROM events WHERE run_id=? AND number<>?";
@@ -82,7 +109,7 @@ impl Store {
         CREATE TABLE IF NOT EXISTS cases (project TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,body BLOB NOT NULL,PRIMARY KEY(project,id,revision));
         PRAGMA user_version=3;")?;
         mail::create_tables(&tx)?;
-        let mut ids = HashSet::new();
+        let mut schedule = Schedule::default();
         let mut recovered = Vec::new();
         let mut summaries = HashMap::new();
         for mut r in read_values(&tx, "SELECT body FROM runs", [])? {
@@ -109,9 +136,7 @@ impl Store {
             }
             let summary = RunSummary::from_run(&r);
             summaries.insert(summary.id.clone(), summary);
-            if scheduled(&r) {
-                ids.insert(r["id"].as_str().context("missing run ID")?.to_owned());
-            }
+            schedule.update(r["id"].as_str().context("missing run ID")?, &r);
             let indexed = crate::run::failure_log::index_completed(&mut r);
             let answers = crate::run::mailbox::recover_answers(&mut r, |run, message, from| {
                 Ok(mail::linked_reply(&tx, run, message, from)?.map(|(_, text)| text))
@@ -136,7 +161,7 @@ impl Store {
         tx.commit()?;
         let store = Self(Mutex::new(Database {
             conn,
-            scheduled: ids,
+            schedule,
             summaries,
         }));
         for (mut run, kind) in recovered {
@@ -225,20 +250,29 @@ impl Store {
         tx.execute(PRUNE_EVENTS, params![id, tx.last_insert_rowid()])?;
         tx.execute("DELETE FROM runs WHERE id=?", [id])?;
         tx.commit()?;
-        db.scheduled.remove(id);
+        db.schedule.remove(id);
         db.summaries.remove(id);
         Ok(deleted)
     }
 
+    pub fn other_run_measuring(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .lock()?
+            .schedule
+            .measuring
+            .iter()
+            .any(|other| other != id))
+    }
+
     pub fn scheduled_runs(&self) -> Result<Vec<Value>> {
         let db = self.lock()?;
-        if db.scheduled.is_empty() {
+        if db.schedule.active.is_empty() {
             return Ok(vec![]);
         }
         read_values(
             &db.conn,
             "SELECT body FROM runs WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid DESC",
-            [serde_json::to_string(&db.scheduled)?],
+            [serde_json::to_string(&db.schedule.active)?],
         )
     }
     pub fn save(&self, r: &mut Value, kind: &str, cases: &[Value]) -> Result<()> {
@@ -315,11 +349,7 @@ impl Store {
         }
         tx.commit()?;
         db.summaries.insert(id.into(), RunSummary::from_run(r));
-        if scheduled(r) {
-            db.scheduled.insert(id.into());
-        } else {
-            db.scheduled.remove(id);
-        }
+        db.schedule.update(id, r);
         r["revision"] = revision.into();
         if let Some(mail_revision) = mail_revision {
             r["mail_revision"] = mail_revision.into();
@@ -337,7 +367,9 @@ impl Store {
         })?;
         let runs = read_values(&tx, "SELECT body FROM runs ORDER BY rowid DESC", [])?;
         tx.commit()?;
-        Ok(json!({ "runs":runs,"cursor":cursor }))
+        let mut snapshot = json!({"cursor":cursor});
+        snapshot["runs"] = Value::Array(runs);
+        Ok(snapshot)
     }
     pub fn events(&self, after: i64) -> Result<Vec<Value>> {
         let db = self.lock()?;
@@ -348,7 +380,9 @@ impl Store {
         let mut result = vec![];
         while let Some(row) = rows.next()? {
             let raw: Vec<u8> = row.get(2)?;
-            result.push(json!({"number":row.get::<_,i64>(0)?,"kind":row.get::<_,String>(1)?,"run":serde_json::from_slice::<Value>(&raw)?}));
+            let mut event = json!({"number":row.get::<_,i64>(0)?,"kind":row.get::<_,String>(1)?});
+            event["run"] = serde_json::from_slice(&raw)?;
+            result.push(event);
         }
         Ok(result)
     }
@@ -417,6 +451,31 @@ mod tests {
         assert!(!serde_json::to_string(&db.events(0)?)?.contains("private brief"));
         drop(db);
         assert_eq!(Store::open(dir.path())?.deleted_runs()?, vec![deleted]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_committed_measurements_hold_the_evaluator_across_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path())?;
+        let mut run = json!({"id":"first","project":"p","state":"evaluating",
+            "turns":[{"role":"eval","state":"running"}]});
+        db.save(&mut run, "check", &[])?;
+        assert!(!db.other_run_measuring("second")?);
+        run["input"]["recipe"]["cases"] = json!([{"id":"sample"}]);
+        db.save(&mut run, "measurement", &[])?;
+        assert!(!db.other_run_measuring("first")?);
+        assert!(db.other_run_measuring("second")?);
+        drop(db);
+
+        let db = Store::open(dir.path())?;
+        assert!(db.other_run_measuring("second")?);
+        run["turns"][0]["state"] = json!("received");
+        let conflict = json!({"id":"sample","revision":2});
+        assert!(db.save(&mut run, "conflict", &[conflict]).is_err());
+        assert!(db.other_run_measuring("second")?);
+        db.save(&mut run, "received", &[])?;
+        assert!(!db.other_run_measuring("second")?);
         Ok(())
     }
 

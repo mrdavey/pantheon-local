@@ -12,6 +12,7 @@ import { shortSummary } from "./run-summary";
 import { Fields } from "./evidence";
 import { Disclosure } from "./disclosure";
 import { FilterChips } from "./filter-chips";
+import { useRunPage } from "./run-page";
 
 import { changeRoute } from "./navigation";
 
@@ -47,28 +48,13 @@ export function ActivityLog({ run, api, explain, route, milestone }) {
     sort:route.sort === "oldest" ? "oldest" : "newest",
     page:Math.max(1, parseInt(route.logPage, 10) || 1), size:[10,20,50].includes(Number(route.size)) ? Number(route.size) : 20,
   };
-  const [data, setData] = useState(null),
-    [error, setError] = useState(""),
-    [retry, setRetry] = useState(0);
   const [now, setNow] = useState(Date.now);
   const params = new URLSearchParams(query).toString();
-  const result = data?.params === params ? data : null;
+  const { data: result, error, retry } = useRunPage(api, "/runs/" + run.id + "/activity?" + params, run.revision);
   useEffect(() => {
     const clock = setInterval(() => setNow(Date.now()), 15000);
     return () => clearInterval(clock);
   }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    setError("");
-    api("/runs/" + run.id + "/activity?" + params, undefined, controller.signal)
-      .then((page) => {
-        if (!controller.signal.aborted) setData({ ...page, params });
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(e.message);
-      });
-    return () => controller.abort();
-  }, [run.id, run.revision, api, params, retry]);
   function filter(key, value) {
     changeRoute({[key]:value, logPage:null, turn:null}, {replace:key === "q" && !!query.q && !!value});
   }
@@ -133,7 +119,7 @@ export function ActivityLog({ run, api, explain, route, milestone }) {
       {error && (
         <p role="alert">
           {error}{" "}
-          <Button variant="outline" onClick={() => setRetry((n) => n + 1)}>
+          <Button variant="outline" onClick={retry}>
             Try again
           </Button>
         </p>

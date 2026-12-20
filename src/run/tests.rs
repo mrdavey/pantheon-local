@@ -7,6 +7,89 @@ fn fixture() -> Result<(tempfile::TempDir, Engine)> {
     };
     Ok((dir, e))
 }
+
+fn save_worker_receipts(engine: &Engine, mut run: Value, tokens: [i64; 2]) -> Result<()> {
+    run["tasks"] = json!([{"id":"a","state":"running"},{"id":"b","state":"running"}]);
+    run["turns"] = json!([
+        {"id":"first","role":"worker","task":"a","state":"running"},
+        {"id":"second","role":"worker","task":"b","state":"running"}
+    ]);
+    for (id, tokens) in ["first", "second"].into_iter().zip(tokens) {
+        let dir = engine.jobdir(&run, id);
+        fs::create_dir_all(&dir)?;
+        let result =
+            json!({"tokens":tokens,"text":r#"{"status":"blocked","message":"Needs review"}"#});
+        supervisor::write_json(&dir.join("result.json"), &result)?;
+    }
+    engine.store.save(&mut run, "started", &[])
+}
+
+#[test]
+fn failed_second_receipt_retries_from_the_last_committed_turn() -> Result<()> {
+    let (dir, engine) = fixture()?;
+    save_worker_receipts(
+        &engine,
+        json!({"id":"batch","state":"working","tokens":0}),
+        [5, 7],
+    )?;
+    let db = rusqlite::Connection::open(dir.path().join("swarm.sqlite"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject_second BEFORE INSERT ON events
+        WHEN NEW.kind='received' AND json_extract(NEW.body, '$.tokens')=12
+        BEGIN SELECT RAISE(ABORT,'receipt write failed'); END;",
+    )?;
+    engine.tick()?;
+    let saved = engine.store.get("batch")?;
+    assert_eq!(saved["state"], "blocked");
+    assert_eq!(saved["turns"][0]["state"], "received");
+    assert_eq!(saved["turns"][1]["state"], "running");
+    assert_eq!(saved["tasks"][1]["state"], "running");
+    assert_eq!(saved["tokens"], 5);
+    db.execute_batch("DROP TRIGGER reject_second")?;
+    engine.tick()?;
+    let retried = engine.store.get("batch")?;
+    assert_eq!(retried["turns"][1]["state"], "received");
+    assert_eq!(retried["tokens"], 12);
+    Ok(())
+}
+
+#[test]
+fn invalid_usage_cannot_reopen_a_spent_token_budget() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let run = json!({"id":"spent","state":"working","tokens":10,"input":{"token_target":10}});
+    save_worker_receipts(&engine, run, [-10, 0])?;
+    engine.tick()?;
+    let saved = engine.store.get("spent")?;
+    assert_eq!(saved["tokens"], 10);
+    assert_eq!(saved["state"], "budget");
+    assert_eq!(saved["unknown_turns"], 1);
+    assert!(saved["turns"][0]["settled_tokens"].is_null());
+    assert_eq!(saved["turns"][1]["settled_tokens"], 0);
+    Ok(())
+}
+
+#[test]
+fn malformed_evaluator_receipts_cannot_qualify_a_candidate() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = json!({"id":"eval","input":{"recipe":{"checks":[["true"]]}},
+        "candidates":[{"id":"patch","state":"evaluating"}]});
+    let turn = json!({"id":"check","task":"patch","role":"eval"});
+    for result in [
+        Value::Null,
+        json!({"error":true}),
+        json!({"error":null}),
+        json!({"error":""}),
+        json!({"status":"failed"}),
+    ] {
+        engine.eval_result(&mut run, &turn, &result)?;
+        assert_eq!(run["candidates"][0]["state"], "failed");
+        assert!(!comparison::eligible(&Value::Null, &run["candidates"][0]));
+    }
+    engine.eval_result(&mut run, &turn, &json!({}))?;
+    assert!(comparison::eligible(&Value::Null, &run["candidates"][0]));
+    Ok(())
+}
+
 #[test]
 fn rename_persists_without_restarting_work_or_overwriting_the_brief() -> Result<()> {
     let (dir, engine) = fixture()?;
@@ -617,6 +700,59 @@ fn committed_project(dir: &Path) -> Result<&str> {
 }
 
 #[test]
+fn clean_commit_recovery_requires_a_receipt_after_a_failed_handoff() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let workspace = committed_project(project.path())?;
+    let base = project::head(workspace)?;
+    let mut run = json!({"id":"retry","state":"working","round":1,
+        "tasks":[{"id":"api","state":"running","workspace":workspace,"base":base}]});
+    project::clone_repo(workspace, &engine.integration(&run), &base, "integration")?;
+    fs::write(project.path().join("api.txt"), "work in progress")?;
+    project::git(workspace, &["add", "api.txt"])?;
+    project::git(workspace, &["commit", "-m", "Checkpoint"])?;
+    let head = project::head(workspace)?;
+    let turn = json!({"task":"api","role":"worker"});
+    let interrupted = json!({"error":"Worker connection lost"});
+    let mut first_attempt = run.clone();
+    engine.accept_worker(&mut first_attempt, &turn, &interrupted)?;
+    assert_eq!(first_attempt["tasks"][0]["commit"], head);
+
+    let mut incomplete = run.clone();
+    engine.accept_worker(
+        &mut incomplete,
+        &turn,
+        &json!({"session":"api","text":"Still checking."}),
+    )?;
+    assert_eq!(incomplete["tasks"][0]["state"], "pending");
+    engine.accept_worker(&mut incomplete, &turn, &interrupted)?;
+    assert_eq!(incomplete["tasks"][0]["state"], "blocked");
+
+    let blocked = json!({"status":"blocked","message":"The API tests failed."});
+    engine.accept_worker(&mut run, &turn, &json!({"text":blocked.to_string()}))?;
+    engine.save(&mut run, "blocked")?;
+    let mut resumed = engine.command("retry", json!({"kind":"resume","task":"api"}))?;
+    let mut repaired = resumed.clone();
+    engine.worker(&mut resumed, 0)?;
+    assert_eq!(resumed["tasks"][0]["state"], "running");
+    let retry = resumed["turns"][0].clone();
+    let mut confirmed = resumed.clone();
+    let receipt = json!({"status":"committed","commit":head,"message":"API checks passed."});
+    engine.accept_worker(&mut confirmed, &retry, &json!({"text":receipt.to_string()}))?;
+    assert_eq!(confirmed["tasks"][0]["commit"], head);
+    engine.accept_worker(&mut resumed, &retry, &interrupted)?;
+    assert_eq!(resumed["tasks"][0]["state"], "blocked");
+    assert!(resumed["tasks"][0]["commit"].is_null());
+
+    fs::write(project.path().join("api.txt"), "reviewed")?;
+    project::git(workspace, &["commit", "-am", "Apply manual repair"])?;
+    engine.worker(&mut repaired, 0)?;
+    assert_eq!(repaired["tasks"][0]["commit"], project::head(workspace)?);
+    assert!(a(&repaired["turns"]).is_empty());
+    Ok(())
+}
+
+#[test]
 fn landed_workspace_cleanup_checks_ownership_and_recovers_on_restart() -> Result<()> {
     let (state, engine) = fixture()?;
     let project = tempfile::tempdir()?;
@@ -1216,6 +1352,41 @@ fn conflict_repairs_survive_suite_updates_allow_auto_repair_and_retry_cleanly() 
 }
 
 #[test]
+fn qualified_branch_names_keep_the_full_target_on_start_and_landing() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let root = committed_project(project.path())?;
+    let base = project::head(root)?;
+    let target = "refs/heads/refs/heads/main";
+    project::git(root, &["update-ref", target, &base])?;
+    let mut run = engine.start(
+        json!({"path":root, "prompt":"Change the export", "coordinator":"worker",
+               "workers":["worker"], "target":target, "base_from_target":true}),
+        json!({"worker":{"kind":"custom","executable":std::env::current_exe()?}}),
+    )?;
+    assert_eq!(run["repo"]["Target"], target);
+    let integration = engine.integration(&run);
+    project::git(
+        &integration,
+        &["commit", "--allow-empty", "-m", "Candidate"],
+    )?;
+    let candidate = project::head(&integration)?;
+    run["repo"]["Target"] = json!("");
+    run["state"] = json!("review");
+    run["candidates"] =
+        json!([{"id":"c","state":"passed","base":base,"commit":candidate,"round":1,"policy":1}]);
+    engine.save(&mut run, "seed")?;
+    let landed = engine.command(
+        s(&run, "id"),
+        json!({"kind":"land","candidate":"c","text":target}),
+    )?;
+    assert_eq!(landed["state"], "landed");
+    assert_eq!(project::target_head(root, target)?, candidate);
+    assert_eq!(project::head(root)?, base);
+    Ok(())
+}
+
+#[test]
 fn detached_head_landing_checks_ancestry_and_allows_retry_after_dirty_checkout() -> Result<()> {
     let (_dir, engine) = fixture()?;
     let project = tempfile::tempdir()?;
@@ -1653,8 +1824,31 @@ fn rejected_child_replacement_retries_only_the_original_checkout() -> Result<()>
     assert_eq!(corrected["tasks"][1]["state"], "superseded");
     assert_eq!(corrected["tasks"][2]["parent"], "parent");
 
+    // The correction can include new observations. A later blocker has not had
+    // its own rejected correction, even though it appears in the same review.
+    let mut expanded = run.clone();
+    push(
+        &mut expanded["tasks"],
+        json!({"id":"other","parent":"parent","state":"blocked","finding":"New failure"}),
+    );
+    assert!(recovery::report_failures(&mut expanded));
+    let expanded_turn = json!({"task":expanded["tasks"][2]["failure_observation"]});
+    let mut proposal: Value = serde_json::from_str(s(&response, "text"))?;
+    proposal["actions"][1]["ref"] = json!("other");
+    assert!(
+        experiment::finish_observation(
+            &mut expanded,
+            &expanded_turn,
+            &json!({"text":proposal.to_string()})
+        )
+        .is_err()
+    );
+    assert_eq!(expanded["tasks"][2]["state"], "blocked");
+
     observe(&mut run, "worker-completed", "later", "More work");
-    experiment::finish_observation(&mut run, &turn, &response)?;
+    let correction =
+        json!({"task":a(&run["observations"]).last().unwrap()["id"],"id":"correction"});
+    experiment::finish_observation(&mut run, &correction, &response)?;
     assert_eq!(a(&run["tasks"]).len(), 2);
     let child = &run["tasks"][1];
     assert_eq!(child["state"], "pending");

@@ -2,7 +2,6 @@
 .workbench-dialog::backdrop { background: #17202b70; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.2rem; }
 .dialog-heading h2 { margin: 0; }
-.dialog-close { flex: none; min-width: 40px; min-height: 40px; font-size: 1.4rem; }
 
 .run-nav-row { min-width: 0; }
 .run-nav-row .run-name { overflow: hidden; text-overflow: ellipsis; max-width: 100%; white-space: nowrap; }

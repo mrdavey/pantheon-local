@@ -533,7 +533,6 @@ summary:focus-visible {
 .decision[data-slot="card"],
 .work-result[data-slot="card"],
 .form-card[data-slot="card"],
-.comparison-card[data-slot="card"],
 .charts-card[data-slot="card"] {
   gap: 0;
   border-color: var(--line);
@@ -584,8 +583,8 @@ summary:focus-visible {
 .activity-log .activity-type {display:inline-flex;margin-inline-start:.55rem;padding:.1rem .45rem;font-size:.72rem;vertical-align:middle;background:var(--wash);color:var(--muted);}
 .activity-log td:first-child {white-space:normal;overflow-wrap:anywhere;}
 .open-row:focus-visible {outline:1px solid var(--clay);outline-offset:-2px;}
-table button:is([data-task],.implementation-title),table th button[data-variant=ghost] {box-shadow:none;border-color:transparent;background:transparent;}
-table button:is([data-task],.implementation-title):hover:not(:disabled),table th button[data-variant=ghost]:hover:not(:disabled) {background:transparent;border-color:transparent;box-shadow:none;}
+table button[data-task],table th button[data-variant=ghost] {box-shadow:none;border-color:transparent;background:transparent;}
+table button[data-task]:hover:not(:disabled),table th button[data-variant=ghost]:hover:not(:disabled) {background:transparent;border-color:transparent;box-shadow:none;}
 input[data-slot=input]:not([type=checkbox],[type=radio],[type=range]):focus-visible,textarea[data-slot=textarea]:focus-visible {
   border-color:var(--input-line);outline:1px solid var(--input-line);outline-offset:0;box-shadow:none;
 }

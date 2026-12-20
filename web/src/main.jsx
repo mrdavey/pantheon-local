@@ -17,7 +17,6 @@ import { RunsIndex } from "./runs-index";
 import { RunDashboard } from "./run-dashboard";
 import { ActivityLog } from "./activity-log";
 import { RunAgents } from "./run-agents";
-import { Milestones } from "./milestones";
 import { Metrics } from "./metrics";
 import { ImplementationFiles } from "./implementation-files";
 import { implementationLabel } from "./implementation.jsx";
@@ -39,6 +38,7 @@ import { branchName } from "./review.jsx";
 import "./workspace.css";
 import "./workbench-shell.css";
 
+const Milestones = lazy(() => import("./milestones"));
 const AgentMessages = lazy(() => import("./agent-messages"));
 
 const tokenKey = "local-swarm-token";
@@ -77,8 +77,6 @@ async function api(path, body, signal) {
 }
 
 const iconPaths = {
-  brand: "M3 19h18M5 16V9m5 7V5m5 11V5m4 11V9M3 9l9-6 9 6",
-  plus: "M12 5v14M5 12h14",
   agents: "M8 8a4 4 0 1 0 8 0 4 4 0 0 0-8 0ZM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2",
   inbox: "M5 5h14l3 9v5H2v-5l3-9Zm-3 9h6l2 2h4l2-2h6",
   settings: "M9.2 4.5 10 2h4l.8 2.5 2 .9 2.5-.4 2 3.5-1.7 1.9v3.2l1.7 1.9-2 3.5-2.5-.4-2 .9L14 22h-4l-.8-2.5-2-.9-2.5.4-2-3.5 1.7-1.9v-3.2L2.7 8.5l2-3.5 2.5.4 2-.9ZM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0Z",
@@ -198,6 +196,10 @@ function RunView({ runs, projectIssues, run, send, perform, busy, openRun, openI
   const view = route.tab === "agents" && ["messages", "activity"].includes(route.section)
     ? route.section : Object.hasOwn(tabs, route.tab) ? tabs[route.tab] : "dashboard";
   const setTab = (next, extra = {}, options) => changeRoute(runDestination(run.id, next === "work" ? "milestones" : next, extra), {reset:true, ...options});
+  // Defer the table and its legacy receipt requests until the first visit.
+  // Keep it mounted thereafter so tab changes preserve sorting and drafts.
+  const [workOpened, setWorkOpened] = useState(view === "work");
+  useEffect(() => { if (view === "work") setWorkOpened(true); }, [view]);
   const [experimentOpened, setExperimentOpened] = useState(view === "experiment");
   const lastView = useRef(null);
   const selectedTask = view === "work" ? route.milestone : null;
@@ -265,9 +267,11 @@ function RunView({ runs, projectIssues, run, send, perform, busy, openRun, openI
     {view === "activity" && <ActivityLog route={route} {...{run,api,explain}} />}
     {["experiment","work"].includes(view) && <ReleaseList {...{ run, act, busy }} />}
     {(experimentOpened || view === "experiment") && <div hidden={view !== "experiment"}><Experiment active={view === "experiment"} {...{ run, act, perform, api, busy, openRun, explain }} /></div>}
-    <div hidden={view !== "work"} className="work-view">
-      <Milestones route={route} selected={selectedTask} setSelected={setSelectedTask} {...{run,api,act,busy,explain,openProposalReply,openMessages}} question={task => <Question text={task.question} busy={busy} onAnswer={text => act({kind:"answer",text,task:task.id})} />}/>
-    </div>
+    {(workOpened || view === "work") && <div hidden={view !== "work"} className="work-view">
+      <Suspense fallback={view === "work" ? <Loading>Loading milestones…</Loading> : null}>
+        <Milestones route={route} selected={selectedTask} setSelected={setSelectedTask} {...{run,api,act,busy,explain,openProposalReply,openMessages}} question={task => <Question text={task.question} busy={busy} onAnswer={text => act({kind:"answer",text,task:task.id})} />}/>
+      </Suspense>
+    </div>}
     </div>
   </section>;
 }

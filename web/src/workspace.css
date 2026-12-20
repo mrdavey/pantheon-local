@@ -22,7 +22,6 @@
 }
 .app h1 { font-family: inherit; font-weight: 650; letter-spacing: -.045em; }
 .app h1 { font-size: clamp(1.85rem, 3.5vw, 2.65rem); }
-.brand-mark { color: var(--on-clay); background: var(--clay); }
 .sidebar button[aria-current=page] { box-shadow: 0 1px 3px #1218330d; }
 [data-slot=button] { height: auto; white-space: normal; }
 [data-slot=native-select-wrapper] { width: 100%; min-width: 0; }
@@ -36,10 +35,6 @@
 .goal-composer { box-shadow: 0 4px 18px #17203009; border-color: var(--line); }
 .run-preferences { align-items: stretch; }
 .run-preferences .team-control { flex: 1; justify-items: start; justify-content: start; }
-.worker-setting { width: 100%; display: grid; grid-template-columns: minmax(0,1fr) auto; column-gap: .6rem; align-items: center; padding: .4rem 0; }
-.worker-setting + .worker-setting { border-top: 1px solid var(--line); }
-.worker-setting small { grid-column: 1; overflow-wrap: anywhere; }
-.worker-setting button[data-slot=button] { grid-column: 2; grid-row: 1/3; }
 .workbench-dialog .roles fieldset, .workbench-dialog .subagent-settings { display: grid; grid-template-columns: 1fr; }
 .subagent-settings { margin-top: .9rem; }
 .check-command { margin: .4rem 0; }
@@ -91,8 +86,6 @@ main:has(.run-workspace) { width: 100%; padding-bottom: 5rem; }
 .map-node { display: grid; align-content: center; justify-items: start; justify-content: stretch; height: 78px; gap: .3rem; text-align: start; background: var(--paper); box-shadow: 0 2px 4px #19245310; }
 .map-node > span { display: flex; align-items: center; gap: .5rem; }
 .map-node strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: .86rem; line-height: 1.2; }
-.agent-assignments { display: grid; gap: .5rem; padding: 0; list-style: none; }
-.agent-assignments button { width: 100%; display: flex; justify-content: space-between; text-align: start; }
 @media (prefers-reduced-motion: reduce) {
   .animate-spin, .loading-mark, .window-status [data-slot=progress-indicator] { animation: none; }
   .window-status [data-slot=progress-indicator] { width: 100%; transform: none !important; }
@@ -139,8 +132,7 @@ main:has(.run-workspace) { width: 100%; padding-bottom: 5rem; }
 .assignment-facts dd {margin:0;font-weight:600;font-variant-numeric:tabular-nums;}
 .task-request {display:grid;gap:.75rem;}
 .task-request button {justify-self:start;}
-.assignment-description {border-block:1px solid var(--line);padding:.7rem 0;}
-.assignment-description summary,.log-event summary {cursor:pointer;}
+.log-event summary {cursor:pointer;}
 .agent-filter,.map-node {--agent-color:hsl(var(--agent-hue) 50% 49%);}
 .agent-filter svg {color:var(--agent-color);}
 .agent-filter[aria-pressed=true] {border-color:var(--agent-color);background:color-mix(in srgb,var(--agent-color) 14%,var(--paper));}

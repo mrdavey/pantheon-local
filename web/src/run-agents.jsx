@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import { ArrowLeft, Bot, CornerDownRight } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { Label } from "./components/ui/label";
@@ -8,6 +8,7 @@ import { changeRoute } from "./navigation";
 import { shortSummary } from "./run-summary";
 import { Loading, Status } from "./status";
 import { TurnLog } from "./turn-log";
+import { useRunPage } from "./run-page";
 import "./run-agents.css";
 
 function groupBy(items, key) {
@@ -116,37 +117,12 @@ function turnTitle(run, turn) {
 }
 
 export function RunAgents({ run, route, api, openMilestone, openMessages }) {
-  const [native, setNative] = useState(null);
-  const [error, setError] = useState("");
-  const [retry, setRetry] = useState(0);
   const active = run.turns?.some(turn => turn.state === "running" && turn.agent) || false;
   const heading = useRef(null);
   const list = useRef(null);
   const focusTarget = useRef(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer;
-    async function read() {
-      try {
-        const result = await api(`/runs/${run.id}/agents`, undefined, controller.signal);
-        if (!controller.signal.aborted) {
-          setNative(result);
-          setError("");
-        }
-      } catch (problem) {
-        if (!controller.signal.aborted) setError(problem.message);
-      }
-      if (active && !controller.signal.aborted) timer = setTimeout(read, 2000);
-    }
-    setError("");
-    read();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [run.id, run.revision, api, active, retry]);
-
+  const { data: native, error, retry } = useRunPage(api, `/runs/${run.id}/agents`, run.revision, active ? 2000 : 0);
   const rows = roster(run, native || []);
   const selected = findAgent(rows, route.agent);
   const turn = selected?.turns.find(turn => route.agentTurn === turn.id) || (selected && latest(selected.turns));
@@ -175,7 +151,7 @@ export function RunAgents({ run, route, api, openMilestone, openMessages }) {
       <nav aria-label="Agent roster"><AgentRows rows={rows} selected={selected?.key} select={select} /></nav>
       {!native && !error && <Loading>Loading subagents…</Loading>}
       {error && <p className="agent-error" role="alert">{error}{" "}
-        <Button size="sm" variant="outline" onClick={() => setRetry(value => value + 1)}>Try again</Button>
+        <Button size="sm" variant="outline" onClick={retry}>Try again</Button>
       </p>}
     </div>
     <div className="agent-detail">
@@ -221,7 +197,7 @@ export function RunAgents({ run, route, api, openMilestone, openMessages }) {
         <p className="agent-empty">
           {route.agent ? (error ? "Could not load this agent." : native ? "This agent is unavailable." : "Loading agent…") : "Select an agent to view its output."}
         </p>
-        {route.agent && error && <Button className="agent-back" variant="outline" onClick={() => setRetry(value => value + 1)}>Try again</Button>}
+        {route.agent && error && <Button className="agent-back" variant="outline" onClick={retry}>Try again</Button>}
       </>}
     </div>
   </section>;

@@ -79,6 +79,13 @@ fn path_text(path: &Path) -> Result<&str> {
     path.to_str().context("project path must be valid UTF-8")
 }
 
+fn common_dir(repo: &str) -> Result<String> {
+    git(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+}
+
 pub fn discover(path: &str) -> Result<Repository> {
     let path = fs::canonicalize(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::PermissionDenied {
@@ -95,10 +102,7 @@ pub fn discover(path: &str) -> Result<Repository> {
         }
     })?;
     let root = git(path_text(&path)?, &["rev-parse", "--show-toplevel"])?;
-    let common = git(
-        &root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
+    let common = common_dir(&root)?;
     let target = git(&root, &["symbolic-ref", "--quiet", "HEAD"]).unwrap_or_default();
     let head = match head(&root) {
         Ok(v) => v,
@@ -681,13 +685,71 @@ fn git_excerpt(dir: &str, args: &[&str], limit: usize) -> Result<String> {
     }
     Ok(String::from_utf8_lossy(&buffer).into_owned())
 }
+pub fn branch_ref(target: &str) -> String {
+    if target.starts_with("refs/heads/") {
+        target.to_owned()
+    } else {
+        format!("refs/heads/{target}")
+    }
+}
+
 pub fn target_head(repo: &str, reference: &str) -> Result<String> {
     ensure!(
         reference.starts_with("refs/heads/"),
         "choose a local branch"
     );
-    git(repo, &["show-ref", "--verify", "--hash", reference])
+    // show-ref follows symbolic refs and can accept a different spelling on
+    // case-insensitive disks. Both would bypass worktree branch matching.
+    let entry = git(
+        repo,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)",
+            reference,
+        ],
+    )?;
+    entry
+        .strip_prefix(&format!("{reference}\0\0commit\0"))
+        .map(str::to_owned)
+        .with_context(|| format!("Choose an existing local branch by its exact name: {reference}"))
 }
+
+fn check_landing_checkout(repo: &str, checkout: &str, reference: &str) -> Result<()> {
+    // A manually moved worktree can leave a stale registration pointing
+    // at another clone with the same branch and base.
+    let common = common_dir(repo)?;
+    ensure!(
+        common_dir(checkout)? == common,
+        "target checkout no longer belongs to the selected repository"
+    );
+    let git_dir = git(checkout, &["rev-parse", "--absolute-git-dir"])?;
+    for name in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "BISECT_START",
+        "HEAD.lock",
+        "index.lock",
+    ] {
+        ensure!(
+            !Path::new(&git_dir).join(name).try_exists()?,
+            "target checkout has a Git operation in progress"
+        );
+    }
+    // A fast-forward writes the index and files before locking the branch.
+    ensure!(
+        !Path::new(&common)
+            .join(format!("{reference}.lock"))
+            .try_exists()?,
+        "target branch is locked by another Git operation"
+    );
+    Ok(())
+}
+
 pub fn land(repo: &str, reference: &str, base: &str, candidate: &str) -> Result<()> {
     let current = target_head(repo, reference)?;
     if current == candidate {
@@ -699,44 +761,40 @@ pub fn land(repo: &str, reference: &str, base: &str, candidate: &str) -> Result<
         "candidate cannot fast-forward target"
     );
     let worktrees = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
-    let mut checkouts = worktrees.split("\0\0").filter_map(|record| {
+    let mut target = None;
+    for record in worktrees.split("\0\0") {
         let mut fields = record.split('\0');
-        let path = fields.next()?.strip_prefix("worktree ")?;
-        fields
-            .any(|field| field.strip_prefix("branch ") == Some(reference))
-            .then_some(path)
-    });
-    if let Some(checkout) = checkouts.next() {
-        ensure!(
-            checkouts.next().is_none(),
-            "target branch is checked out in multiple worktrees; keep one checkout before landing"
-        );
-        fs::metadata(checkout)?;
-        for name in [
-            "MERGE_HEAD",
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "rebase-merge",
-            "rebase-apply",
-            "sequencer",
-            "BISECT_START",
-        ] {
-            let path = git(
-                checkout,
-                &["rev-parse", "--path-format=absolute", "--git-path", name],
-            )?;
+        let Some(path) = fields
+            .next()
+            .and_then(|field| field.strip_prefix("worktree "))
+        else {
+            continue;
+        };
+        let Some(branch) = fields.find_map(|field| field.strip_prefix("branch ")) else {
+            continue;
+        };
+        if branch == reference {
             ensure!(
-                !Path::new(&path).try_exists()?,
-                "target checkout has a Git operation in progress"
+                target.is_none(),
+                "target branch is checked out in multiple worktrees; keep one checkout before landing"
             );
+            target = Some(path);
+        } else if branch.to_lowercase() == reference.to_lowercase() {
+            // HEAD itself may have been checked out with different casing.
+            target_head(repo, branch)?;
         }
+    }
+    if let Some(checkout) = target {
+        check_landing_checkout(repo, checkout, reference)?;
         // Git's no-overwrite fast-forward also checks untracked and ignored paths for collisions.
         check_snapshot(checkout, base).context("target checkout has local changes or moved")?;
         ensure!(
             git(checkout, &["symbolic-ref", "--quiet", "HEAD"])? == reference,
             "target checkout changed branches"
         );
-        let branch = reference.trim_start_matches("refs/heads/");
+        let branch = reference
+            .strip_prefix("refs/heads/")
+            .context("choose a local branch")?;
         git(
             checkout,
             &[
@@ -787,7 +845,19 @@ pub fn planning_files(dir: &str, base: &str, subdir: &str) -> Result<String> {
     )
 }
 pub fn fetch(dir: &str, source: &str, sha: &str) -> Result<()> {
-    git(dir, &["fetch", "--quiet", "--no-tags", "--", source, sha])?;
+    git(
+        dir,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--",
+            source,
+            sha,
+        ],
+    )?;
     Ok(())
 }
 pub fn planning_guidance(dir: &str, base: &str, path: &str) -> Result<String> {
@@ -927,7 +997,10 @@ mod tests {
         git(w, &["add", "change"])?;
         git(w, &["commit", "-m", "Change"])?;
         let candidate = milestone(w, &repo.head)?;
+        let fetch_head = home.path().join(".git/FETCH_HEAD");
+        fs::write(&fetch_head, &repo.head)?;
         import_commit(dir, w, &candidate, "refs/heads/swarm-candidate")?;
+        assert_eq!(fs::read_to_string(fetch_head)?, repo.head);
         assert!(land(dir, &repo.target, &repo.head, &candidate).is_err());
         assert_eq!(status(dir)?, before);
         git(dir, &["switch", "--detach", &repo.head])?;
@@ -1032,6 +1105,64 @@ mod tests {
         assert!(land(&other.root, &other.target, "moved", "invalid").is_err());
         Ok(())
     }
+    #[test]
+    fn landing_rejects_branch_aliases_that_bypass_the_active_checkout() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = init(temp.path())?;
+        let repo = open(dir, &[], true)?;
+        git(dir, &["switch", "-c", "candidate"])?;
+        fs::write(temp.path().join("result"), "tested")?;
+        git(dir, &["add", "result"])?;
+        git(dir, &["commit", "-m", "Candidate"])?;
+        let candidate = head(dir)?;
+        git(dir, &["switch", "main"])?;
+        git(dir, &["symbolic-ref", "refs/heads/alias", &repo.target])?;
+        for target in ["refs/heads/alias", "refs/heads/Main"] {
+            assert!(land(dir, target, &repo.head, &candidate).is_err());
+            assert_eq!(head(dir)?, repo.head);
+            assert!(status(dir)?.is_empty());
+        }
+        // On a case-insensitive disk Git can also record the wrong case in HEAD.
+        if git(dir, &["show-ref", "--verify", "refs/heads/Main"]).is_ok() {
+            git(dir, &["symbolic-ref", "HEAD", "refs/heads/Main"])?;
+            assert!(land(dir, &repo.target, &repo.head, &candidate).is_err());
+            assert_eq!(head(dir)?, repo.head);
+            assert!(status(dir)?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn landing_leaves_a_locked_linked_checkout_and_its_replacement_alone() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = init(temp.path())?;
+        let base = open(dir, &[], true)?.head;
+        let linked = tempfile::tempdir()?;
+        let path = linked.path().join("feature");
+        let checkout = path_text(&path)?;
+        git(dir, &["worktree", "add", "-b", "feature", checkout])?;
+        fs::write(temp.path().join("result"), "tested")?;
+        git(dir, &["add", "result"])?;
+        git(dir, &["commit", "-m", "Candidate"])?;
+        let candidate = head(dir)?;
+        let target = "refs/heads/feature";
+        let lock = temp.path().join(".git/refs/heads/feature.lock");
+        fs::write(&lock, "")?;
+        assert!(land(dir, target, &base, &candidate).is_err());
+        assert_eq!(head(checkout)?, base);
+        assert!(status(checkout)?.is_empty());
+        fs::remove_file(lock)?;
+
+        // The worktree registry still names the old path after a manual move.
+        fs::rename(&path, linked.path().join("moved"))?;
+        clone_repo(dir, checkout, &base, "feature")?;
+        assert!(land(dir, target, &base, &candidate).is_err());
+        assert_eq!(head(checkout)?, base);
+        assert!(status(checkout)?.is_empty());
+        assert_eq!(target_head(dir, target)?, base);
+        Ok(())
+    }
+
     #[test]
     fn landing_waits_for_a_rebase_in_a_linked_worktree() -> Result<()> {
         let temp = tempfile::tempdir()?;

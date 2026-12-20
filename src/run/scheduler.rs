@@ -94,12 +94,11 @@ impl Engine {
                 }
                 continue;
             }
-            let snapshot = r.clone();
             if let Err(e) = self.step(&mut r) {
                 eprintln!("run {}: {e:#}", s(&r, "id"));
-                if r["revision"] == snapshot["revision"] {
-                    r = snapshot;
-                }
+                // A step can commit several receipts. Discard only edits made
+                // after the last successful save before reporting the failure.
+                r = self.store.get(s(&r, "id"))?;
                 let message = format!("{e:#}");
                 match s(&r, "state") {
                     "stopped" => {
@@ -306,7 +305,7 @@ impl Engine {
                 r["turns"][i]["usage_session"] = res["session"].clone();
             }
             if role != "eval" {
-                if let Some(n) = res["tokens"].as_i64() {
+                if let Some(n) = res["tokens"].as_i64().filter(|&n| n >= 0) {
                     r["turns"][i]["settled_tokens"] = n.into();
                     r["tokens"] = json!(num(&r["tokens"]).saturating_add(n))
                 } else {
@@ -624,6 +623,16 @@ impl Engine {
             let retry = if execution_failed {
                 "retried_execution"
             } else {
+                // A correction can include new observations. Only blockers from
+                // the rejected decision are eligible for a replacement fallback.
+                if let Some(last) = find(&r["observations"], s(turn, "task")) {
+                    let blockers = a(&r["observations"])[..=last]
+                        .iter()
+                        .filter(|ob| ob["kind"] == "worker-blocked")
+                        .map(|ob| ob["id"].clone())
+                        .collect::<Vec<_>>();
+                    r["failure_log"][report]["decision_blockers"] = Value::Array(blockers);
+                }
                 "retried_decision"
             };
             r["failure_log"][report][retry] = json!(true);

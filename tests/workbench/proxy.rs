@@ -10,7 +10,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::{
     net::TcpListener,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
 };
 use tokio::sync::oneshot;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +22,7 @@ pub enum Once {
     SnapshotFailure,
     MetricsFailure,
     LogFailure,
+    RawLogFailure,
     MissingGit,
     DestinationsFailure,
     DestinationsSuccess,
@@ -45,6 +46,11 @@ struct Control {
     cursor: Option<i64>,
     first_poll: Option<i64>,
     mail: Option<MailFixture>,
+    activity: Option<ActivityGate>,
+}
+struct ActivityGate {
+    received: mpsc::Sender<()>,
+    release: oneshot::Receiver<()>,
 }
 struct MailFixture {
     path: String,
@@ -92,6 +98,15 @@ impl Proxy {
     pub fn inject(&self, once: Once) {
         self.control.lock().unwrap().pending.push(once);
     }
+    pub fn hold_activity(&self) -> (mpsc::Receiver<()>, oneshot::Sender<()>) {
+        let (received, started) = mpsc::channel();
+        let (release, released) = oneshot::channel();
+        self.control.lock().unwrap().activity = Some(ActivityGate {
+            received,
+            release: released,
+        });
+        (started, release)
+    }
     pub fn mail(&self, run: &str, question: Value, reply: Value) {
         let mut control = self.control.lock().unwrap();
         let revision = control.mail.as_ref().map_or(1, |mail| mail.revision + 1);
@@ -128,6 +143,18 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
     let bytes = to_bytes(body, 4 << 20).await?;
     let cmd: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let path = parts.uri.path();
+    if path.ends_with("/activity")
+        && parts
+            .uri
+            .query()
+            .is_some_and(|query| query.contains("sort="))
+    {
+        let activity = st.control.lock().unwrap().activity.take();
+        if let Some(gate) = activity {
+            let _ = gate.received.send(());
+            let _ = gate.release.await;
+        }
+    }
     let injection = {
         let mut control = st.control.lock().unwrap();
         if path == "/api/events" && control.cursor.is_some() && control.first_poll.is_none() {
@@ -143,6 +170,15 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
             .position(|p| match p {
                 Once::MetricsFailure => path.ends_with("/metrics"),
                 Once::LogFailure => path.ends_with("/log"),
+                // A live Output poll can finish while the Raw log button is
+                // being clicked. Fail only the request the test will retry.
+                Once::RawLogFailure => {
+                    path.ends_with("/log")
+                        && parts
+                            .uri
+                            .query()
+                            .is_some_and(|query| query.split('&').any(|pair| pair == "view=raw"))
+                }
                 Once::SnapshotFailure | Once::SnapshotRace => path == "/api/snapshot",
                 Once::InitialSelection | Once::MoreInitialFiles => {
                     path == "/api/pick-initial-files"
@@ -177,6 +213,7 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
         Some(
             Once::MetricsFailure
             | Once::LogFailure
+            | Once::RawLogFailure
             | Once::SnapshotFailure
             | Once::EvidenceFailure
             | Once::ProjectCasesFailure

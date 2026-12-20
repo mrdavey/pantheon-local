@@ -22,6 +22,26 @@ pub(super) fn awaiting_consultation(task: &Value) -> bool {
     !s(task, "consult").trim().is_empty() && s(task, "reply").is_empty()
 }
 
+fn recoverable_commit(task: &Value) -> Option<String> {
+    if awaiting_consultation(task)
+        || num(&task["handoff_retries"]) != 0
+        || num(&task["mail_required"]) != 0
+        || !s(task, "reply").is_empty()
+        || a(&task["notes"]).len() != num(&task["delivered"]) as usize
+    {
+        return None;
+    }
+    let sha = project::milestone(s(task, "workspace"), s(task, "base")).ok()?;
+    // Retry can recover a new commit made by the operator while blocked.
+    // The rejected checkpoint itself still needs a fresh worker receipt.
+    if !s(task, "previous_failure").is_empty()
+        && task["blocked_head"].as_str().is_none_or(|old| old == sha)
+    {
+        return None;
+    }
+    Some(sha)
+}
+
 /// Native harnesses discover their own plugins and profile skills. Advertise portable
 /// SKILL.md files as paths so other local harnesses can read them on demand.
 pub(super) fn shared_skills(cwd: &Path, integration: &Path, home: Option<&Path>) -> Vec<PathBuf> {
@@ -191,13 +211,7 @@ impl Engine {
             }
             t["base"] = json!(project::head(&dir)?);
             t["workspace"] = json!(dir);
-        } else if !awaiting_consultation(&t)
-            && num(&t["mail_required"]) == 0
-            && num(&t["handoff_retries"]) == 0
-            && let Ok(sha) = project::milestone(&dir, s(&t, "base"))
-            && s(&t, "reply").is_empty()
-            && a(&t["notes"]).len() == num(&t["delivered"]) as usize
-        {
+        } else if let Some(sha) = recoverable_commit(&t) {
             r["tasks"][i]["finding"] =
                 json!("Recovered the verified commit from the worker checkout.");
             self.save_commit(r, i, &sha)?;
@@ -284,6 +298,7 @@ impl Engine {
             t["state"] = json!("running");
             if let Some(fields) = t.as_object_mut() {
                 fields.remove("mail_question");
+                fields.remove("blocked_head");
             }
             r["tasks"][i] = t;
         })
@@ -421,13 +436,9 @@ impl Engine {
                     r["tasks"][i]["state"] = json!("question");
                     return Ok(());
                 }
-                if !awaiting_consultation(t)
-                    && num(&t["mail_required"]) == 0
-                    && s(t, "reply").is_empty()
-                    && !children_pending(r, id)
+                if !children_pending(r, id)
                     && !held(r, id)
-                    && num(&t["delivered"]) as usize == a(&t["notes"]).len()
-                    && let Ok(sha) = project::milestone(s(t, "workspace"), s(t, "base"))
+                    && let Some(sha) = recoverable_commit(t)
                 {
                     return self.save_commit(r, i, &sha);
                 }
@@ -596,6 +607,10 @@ impl Engine {
             if let Ok(outcome) = adapter::decode_typed_outcome("worker", s(res, "text")) {
                 r["tasks"][i]["failed_receipt"] = json!({"status":outcome["status"],"commit":outcome["commit"],"message":outcome["message"]});
             }
+        }
+        let task = &mut r["tasks"][i];
+        if task["state"] == "blocked" && !s(task, "workspace").is_empty() {
+            task["blocked_head"] = json!(project::head(s(task, "workspace")).ok());
         }
         Ok(())
     }

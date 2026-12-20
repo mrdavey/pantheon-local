@@ -33,13 +33,13 @@ The interactive terminal launcher lives in `src/launch.rs` and `src/launch/`. Pr
 
 Worker checkouts for new runs live in a Git-ignored folder inside the selected project. After a confirmed landing, move only the run’s own worker folder to Trash once its workers have finished. Use the pinned milestone commits for later inspection. Keep existing runs compatible with their saved workspace paths. Pricing lookups use the configured coordinator and the same supervised turn lifecycle as other agent work.
 
-Keep the milestone table, map and Kanban board on the same assignment details component. Route Add task and chat proposals through the coordinator conversation and the same acceptance command. Fetch activity pages and milestone receipts on demand. Keep Agents output on the shared paged turn log. Save native child metadata and output with the originating turn.
+Keep the milestone table, map and Kanban board on the same assignment details component. Route Add task and chat proposals through the coordinator conversation and the same acceptance command. Fetch activity pages and milestone receipts on demand. Use the shared refresh hooks in `web/src/run-page.js` for revision-driven feeds so updates cannot starve a slow read. Keep Agents output on the shared paged turn log. Save native child metadata and output with the originating turn.
 
 Keep mailbox delivery evidence tied to the receiving turn. Qualify queue recovery with disposable runs and a fake clock. See the [agent mail contract](docs/agent-adapters.md#agent-mail) for adapter receipts and live qualification.
 
 Run-scoped worker settings and coordinator identities belong in the run’s profile snapshot. Start coordinator project work in the selected subdirectory of the private integration checkout. Recreate an empty selected subdirectory in each private execution checkout. Keep milestone clones isolated from the selected project checkout, and read implementation previews from the candidate commit.
 
-Start workers when planning completes. Validate and activate coordinator-proposed acceptance checks automatically. Apply suite revisions between evaluations and require passing evidence from the active suite before landing.
+Recover scheduler errors from the latest committed run. Update the active measurement index only after a successful database commit. Start workers when planning completes. Validate and activate coordinator-proposed acceptance checks automatically. Apply suite revisions between evaluations and require passing evidence from the active suite before landing.
 
 Keep worker escalations in coordinator review. Interactive handoffs retain the originating observation and return to the reviewer before a human question opens. Check ACP model and effort against the active session and keep corrections in the run snapshot and coordinator chat.
 

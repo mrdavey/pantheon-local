@@ -6,6 +6,8 @@ import { Command } from "./evidence.jsx";
 import React, { useState } from "react";
 
 export function branchName(ref) {
+  // Keep the full ref when a shorter name would resolve to another branch.
+  if (ref?.startsWith("refs/heads/refs/heads/")) return ref;
   return ref?.replace(/^refs\/heads\//, "");
 }
 

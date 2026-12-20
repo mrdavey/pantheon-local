@@ -991,8 +991,7 @@ impl Engine {
                         && r["state"] == "review"
                         && !text.is_empty()
                     {
-                        let target =
-                            format!("refs/heads/{}", text.trim_start_matches("refs/heads/"));
+                        let target = project::branch_ref(text);
                         let root = s(&r["repo"], "Root");
                         let head = project::target_head(root, &target)?;
                         ensure!(

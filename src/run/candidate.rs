@@ -140,7 +140,18 @@ impl Engine {
         let dir = self.jobdir(r, s(turn, "id"));
         let recipe = r["input"]["recipe"].clone();
         let source = turn["verification_source"].as_str().unwrap_or("evaluator");
-        let host_error = if source == "local-operator" && s(result, "error").is_empty() {
+        // The supervisor writes exactly {} on success for both kinds of check.
+        // Never infer a pass from a missing or unreadable error string.
+        let error = match result {
+            Value::Object(fields) if fields.is_empty() => None,
+            _ => Some(
+                result["error"]
+                    .as_str()
+                    .filter(|message| !message.trim().is_empty())
+                    .unwrap_or("Invalid evaluation receipt."),
+            ),
+        };
+        let host_error = if source == "local-operator" && error.is_none() {
             self.checked_host_receipt(r, s(turn, "id"))
                 .and_then(|receipt| {
                     ensure!(
@@ -167,22 +178,22 @@ impl Engine {
                 c["detail"] = json!(e.to_string())
             }
         }
-        if !s(result, "error").is_empty() && c["state"] != "inconclusive" {
+        if let Some(error) = error
+            && c["state"] != "inconclusive"
+        {
             c["state"] = json!("failed");
-            c["detail"] = result["error"].clone()
+            c["detail"] = json!(error);
         }
         if let Some(error) = host_error {
             c["state"] = json!("failed");
             c["detail"] = json!(error.to_string());
         }
-        let c = c.clone();
-        if yes(&r["input"]["compare"]) || c["state"] == "failed" || !s(&c, "inputs").is_empty() {
-            observe(
-                r,
-                &format!("eval-{}", s(&c, "state")),
-                s(&c, "id"),
-                s(&c, "detail"),
-            )
+        let c = &r["candidates"][i];
+        if yes(&r["input"]["compare"]) || c["state"] == "failed" || !s(c, "inputs").is_empty() {
+            let kind = format!("eval-{}", s(c, "state"));
+            let id = s(c, "id").to_owned();
+            let detail = s(c, "detail").to_owned();
+            observe(r, &kind, &id, &detail)
         }
         Ok(())
     }
@@ -243,27 +254,22 @@ impl Engine {
     }
     pub(super) fn candidate_step(&self, r: &mut Value, control_pending: bool) -> Result<()> {
         for i in 0..a(&r["candidates"]).len() {
-            let c = r["candidates"][i].clone();
+            let c = &r["candidates"][i];
             if c["round"] != r["round"] || c["policy"] != r["policy"] {
                 continue;
             }
-            match s(&c, "state") {
+            match s(c, "state") {
                 "evaluating" => return Ok(()),
                 "conflict" => return self.advance_conflict(r, i),
                 "queued" => {}
                 _ => continue,
             }
             if !a(&r["input"]["recipe"]["cases"]).is_empty()
-                && self.store.scheduled_runs()?.iter().any(|other| {
-                    other["id"] != r["id"]
-                        && !a(&other["input"]["recipe"]["cases"]).is_empty()
-                        && a(&other["turns"])
-                            .iter()
-                            .any(|t| t["role"] == "eval" && t["state"] == "running")
-                })
+                && self.store.other_run_measuring(s(r, "id"))?
             {
                 return Ok(());
             }
+            let c = c.clone();
             let candidate_dir = self.root(r).join("candidates").join(s(&c, "id"));
             let integ = self.integration(r);
             if let Some(attempt) = c["recheck"].as_str() {

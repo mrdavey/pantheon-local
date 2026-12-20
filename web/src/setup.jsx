@@ -58,7 +58,7 @@ export function runModel(profile) {
     effort:profile?.effort || profile?.detected?.effort || "Default effort" };
 }
 
-export function modelHint(profile) {
+function modelHint(profile) {
   switch (profile?.kind) {
     case "codex": return "Use /model in Codex to check or change the default model and reasoning level.";
     case "claude": return "Use /model and /effort in Claude Code to check or change the defaults.";

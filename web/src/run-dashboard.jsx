@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React from "react";
 import { Activity, ArrowUpRight, ChartNoAxesCombined, FlaskConical, ListTree, MessageSquare, MessagesSquare, PackageCheck, Users } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { Card } from "./components/ui/card";
@@ -9,6 +9,7 @@ import { runDestination } from "./navigation";
 import { RouteLink } from "./route-link";
 import { SettledTokenDetails, TokenTrend } from "./metrics";
 import { useRunMetrics } from "./run-metrics-data";
+import { useRunPage } from "./run-page";
 import { formatDuration } from "./duration";
 import { shortSummary } from "./run-summary";
 import { coordinatorStatus, Loading, Status } from "./status";
@@ -37,32 +38,9 @@ function Entries({ run, tab, rows, title, onNavigate }) {
 }
 
 function RecentFeed({ api, path, revision, field, empty, toRow, ...list }) {
-  const [page, setPage] = useState(null);
-  const [error, setError] = useState("");
-  const refresh = useRef(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    let loading = false;
-    let dirty = false;
-    refresh.current = async () => {
-      // Finish the in-flight page even when run events arrive faster than the feed.
-      if (loading) { dirty = true; return; }
-      loading = true;
-      do {
-        dirty = false;
-        try {
-          const result = await api(path, undefined, controller.signal);
-          if (!controller.signal.aborted) { setPage(result[field]); setError(""); }
-        } catch (problem) {
-          if (!controller.signal.aborted) setError(problem.message);
-        }
-      } while (dirty && !controller.signal.aborted);
-      loading = false;
-    };
-    return () => { controller.abort(); refresh.current = null; };
-  }, [api, path, field]);
-  useEffect(() => { refresh.current?.(); }, [api, path, field, revision]);
-  if (error) return <p role="status">{error} <Button size="sm" variant="outline" onClick={() => refresh.current?.()}>Try again</Button></p>;
+  const { data, error, retry } = useRunPage(api, path, revision);
+  const page = data?.[field];
+  if (error) return <p role="status">{error} <Button size="sm" variant="outline" onClick={retry}>Try again</Button></p>;
   if (!page) return <Loading>Loading recent entries…</Loading>;
   return page.length ? <Entries {...list} rows={page.map(toRow)}/> : <p>{empty}</p>;
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowRight, ChevronUp, Network, List } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { NativeSelect, NativeSelectOption } from "./components/ui/native-select";
@@ -8,6 +8,7 @@ import { RouteLink } from "./route-link";
 import { changeRoute, destination } from "./navigation";
 import { shortSummary } from "./run-summary";
 import { Loading } from "./status";
+import { useRunPage, useRunRefresh } from "./run-page";
 import "./agent-messages.css";
 
 const receiptLabels = {
@@ -125,62 +126,57 @@ function useMessageHistory({ api, path, mailbox, revision, connected, selected }
   const current = useRef(null);
   const [initialError, setInitialError] = useState("");
   const [paging, setPaging] = useState(false);
-  const [retry, setRetry] = useState(0);
   const scroll = useRef(null);
   const nearBottom = useRef(true);
   const anchoredHeight = useRef(null);
   const pageRequest = useRef(null);
-  const replace = next => {
+  const replace = useCallback(next => {
     current.current = next;
     setView(next);
-  };
+  }, []);
   useEffect(() => () => pageRequest.current?.abort(), []);
 
-  useEffect(() => {
-    const request = new AbortController();
-    const get = url => api(url, undefined, request.signal);
+  const read = useCallback(async signal => {
+    const get = url => api(url, undefined, signal);
     setInitialError("");
-    async function refresh() {
-      try {
-        const result = await get(path);
-        if (request.signal.aborted) return;
-        const previous = current.current;
-        const first = previous?.messages[0]?.sequence;
-        const added = result.messages.filter(message => first !== undefined && message.sequence > first);
-        const sameWindow = result.messages.some(item => previous?.messages.some(old => old.id === item.id));
-        // Preserve the reader's window across a large burst. The new page has a
-        // different cursor so jumping to it starts a fresh, contiguous history.
-        const pending = !!(previous?.messages.length && added.length && !sameWindow && !nearBottom.current);
-        const keepHistory = pending || sameWindow;
-        const incoming = new Set(result.messages.map(item => item.id));
-        const olderIds = keepHistory ? previous.messages.filter(item => !incoming.has(item.id)).map(item => item.id) : [];
-        const refreshes = [];
-        while (olderIds.length) {
-          refreshes.push(get(params(mailbox, [["ids", olderIds.splice(0, pageSize).join(",")]])));
-        }
-        const [receipts, focus] = await Promise.all([
-          Promise.all(refreshes),
-          selected ? get(`${mailbox}/${encodeURIComponent(selected)}`) : null,
-        ]);
-        if (request.signal.aborted) return;
-        // Pagination could have finished while the refresh was in flight.
-        const active = current.current;
-        const earlier = keepHistory ? active.messages : [];
-        replace({
-          ...result,
-          focused: focus,
-          pending: pending ? result : null,
-          known: active?.known ?? result.messages[0]?.sequence,
-          next: keepHistory ? active.next : result.next,
-          messages: combinedMessages(earlier, pending ? [] : result.messages, ...receipts.map(page => page.messages)),
-        });
-      } catch (problem) {
-        if (!request.signal.aborted) setInitialError(problem.status === 404 && selected ? "Message unavailable." : problem.message);
+    try {
+      const result = await get(path);
+      if (signal.aborted) return;
+      const previous = current.current;
+      const first = previous?.messages[0]?.sequence;
+      const added = first !== undefined && result.messages.some(message => message.sequence > first);
+      const incoming = new Set(result.messages.map(item => item.id));
+      const sameWindow = previous?.messages.some(item => incoming.has(item.id));
+      // Preserve the reader's window across a large burst. The new page has a
+      // different cursor so jumping to it starts a fresh, contiguous history.
+      const pending = !!(previous?.messages.length && added && !sameWindow && !nearBottom.current);
+      const keepHistory = pending || sameWindow;
+      const olderIds = keepHistory ? previous.messages.filter(item => !incoming.has(item.id)).map(item => item.id) : [];
+      const refreshes = [];
+      for (let i = 0; i < olderIds.length; i += pageSize) {
+        refreshes.push(get(params(mailbox, [["ids", olderIds.slice(i, i + pageSize).join(",")]])));
       }
+      const [receipts, focus] = await Promise.all([
+        Promise.all(refreshes),
+        selected ? get(`${mailbox}/${encodeURIComponent(selected)}`) : null,
+      ]);
+      if (signal.aborted) return;
+      // Pagination could have finished while the refresh was in flight.
+      const active = current.current;
+      const earlier = keepHistory ? active.messages : [];
+      replace({
+        ...result,
+        focused: focus,
+        pending: pending ? result : null,
+        known: active?.known ?? result.messages[0]?.sequence,
+        next: keepHistory ? active.next : result.next,
+        messages: combinedMessages(earlier, pending ? [] : result.messages, ...receipts.map(page => page.messages)),
+      });
+    } catch (problem) {
+      if (!signal.aborted) setInitialError(problem.status === 404 && selected ? "Message unavailable." : problem.message);
     }
-    refresh();
-    return () => request.abort();
-  }, [api, path, mailbox, revision, connected, selected, retry]);
+  }, [api, path, mailbox, selected, replace]);
+  const retry = useRunRefresh(read, `${revision}:${connected}`);
 
   useLayoutEffect(() => {
     const list = scroll.current;
@@ -237,7 +233,7 @@ function useMessageHistory({ api, path, mailbox, revision, connected, selected }
   }
 
   const unseen = (view?.pending?.messages || view?.messages || []).filter(message => message.sequence > view?.known).length;
-  return { view, scroll, trackPosition, jumpToLatest, unseen, paging, loadEarlier, initialError, retry: () => setRetry(n => n + 1) };
+  return { view, scroll, trackPosition, jumpToLatest, unseen, paging, loadEarlier, initialError, retry };
 }
 
 function HistoryBody({ history, label, empty, children }) {
@@ -313,18 +309,11 @@ function Timeline({ path, mailbox, api, revision, connected, run, route, onOpen 
 }
 
 function ConnectionMap({ api, run, connected, onOpen, selected }) {
-  const [edges, setEdges] = useState(null);
-  const [error, setError] = useState("");
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const request = new AbortController();
-    api(`/runs/${encodeURIComponent(run.id)}/message-connections`, undefined, request.signal)
-      .then(result => { if (!request.signal.aborted) { setEdges(result); setError(""); } })
-      .catch(problem => { if (!request.signal.aborted) setError(problem.message); });
-    return () => request.abort();
-  }, [api, run.id, run.mail_revision, connected, retry]);
+  const { data: edges, error, retry } = useRunPage(
+    api, `/runs/${encodeURIComponent(run.id)}/message-connections`, `${run.mail_revision}:${connected}`,
+  );
   return <section aria-label="Message map" className="mail-map">
-    {error && <p role="alert">{error} <Button variant="outline" onClick={() => setRetry(n => n+1)}>Try again</Button></p>}
+    {error && <p role="alert">{error} <Button variant="outline" onClick={retry}>Try again</Button></p>}
     {!edges && !error && <Loading>Loading connections…</Loading>}
     {edges?.length === 0 && <p>No agent messages yet.</p>}
     {[...(edges || [])].sort((a,b) => b.count-a.count).map(({sender,recipient,sender_name:from,recipient_name:to,count}) =>

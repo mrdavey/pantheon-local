@@ -28,7 +28,7 @@ export function Dialog({ title, onClose, children, className = "", placement = "
     return () => window.removeEventListener("keydown", escape, true);
   }, [onClose]);
   return <Root open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent placement={placement} ref={content} showCloseButton={false} aria-describedby={undefined} className={`workbench-dialog ${className}`}
+    <DialogContent placement={placement} ref={content} aria-describedby={undefined} className={`workbench-dialog ${className}`}
       onEscapeKeyDown={event => {
         if (event.target.matches?.('input[role="combobox"][aria-expanded="true"]')) event.preventDefault();
       }}

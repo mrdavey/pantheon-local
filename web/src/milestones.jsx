@@ -1,7 +1,7 @@
 import { changeRoute } from "./navigation";
 import { Disclosure } from "./disclosure";
 import { ActivityLog } from "./activity-log";
-import React, { useEffect, useState, useId } from "react";
+import React, { useEffect, useMemo, useState, useId } from "react";
 import { Columns3, List, Network, Plus } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { MilestoneTable } from "./milestone-table";
@@ -17,7 +17,7 @@ import { canRetryMilestone, retryTokens, shortSummary } from "./run-summary";
 import { RoutingEvidence } from "./conversation";
 import { AssignmentMap } from "./assignment-map";
 
-export function MilestoneDetails({ run, task, api, act, busy, explain, openMilestone, onClose, route, openMessages }) {
+function MilestoneDetails({ run, task, api, act, busy, explain, openMilestone, onClose, route, openMessages }) {
   const [expandedId, setExpandedId] = useState(null);
   const detailsOpen = expandedId === task.id;
   const detailsId = useId();
@@ -227,20 +227,22 @@ const lanes = [
   ["Needs attention", ["blocked", "question", "interrupted"]],
   ["Done", ["committed", "abandoned", "superseded"]],
 ];
-export function Milestones({ route, run, api, act, busy, explain, question, selected, setSelected, openProposalReply, openMessages }) {
+const noTasks = [];
+export default function Milestones({ route, run, api, act, busy, explain, question, selected, setSelected, openProposalReply, openMessages }) {
   const view = views.some(([id]) => id === route.layout) ? route.layout : "table";
   const setView = layout => changeRoute({tab:"milestones", layout, milestone:null});
   const adding = route.tab === "milestones" && route.add === "task";
   const setAdding = open => changeRoute({tab:"milestones", add:open ? "task" : null, proposalRequest:null});
   const earlier = route.earlier === "yes";
   const setEarlier = open => changeRoute({tab:"milestones", earlier:open ? "yes" : null});
-  const all = run.tasks || [],
+  const all = run.tasks || noTasks,
     offset = earlier ? 0 : run.task_start || 0;
-  const tasks = all.slice(offset),
-    task = all.find((t) => t.id === selected);
+  const tasks = useMemo(() => all.slice(offset), [all, offset]);
+  const numberById = useMemo(() => new Map(tasks.map((task, index) => [task.id, offset + index + 1])), [tasks, offset]);
+  const task = all.find((t) => t.id === selected);
   const card = (t) => (
     <Button variant="ghost" data-task={t.id} onClick={() => setSelected(t.id)} aria-haspopup="dialog">
-      <small aria-label={`Milestone ${all.indexOf(t) + 1}`}>{all.indexOf(t) + 1}</small>
+      <small aria-label={`Milestone ${numberById.get(t.id)}`}>{numberById.get(t.id)}</small>
       <strong>{shortSummary(t.goal, 90) || t.id}</strong>
     </Button>
   );
@@ -324,7 +326,7 @@ export function Milestones({ route, run, api, act, busy, explain, question, sele
                 {items.map((t) => (
                   <Card asChild key={t.id}>
                     <button className="board-card" type="button" data-task={t.id} aria-haspopup="dialog" onClick={() => setSelected(t.id)}>
-                      <small>Milestone {all.indexOf(t) + 1}</small>
+                      <small>Milestone {numberById.get(t.id)}</small>
                       <strong>{shortSummary(t.goal, 90) || t.id}</strong>
                       <span className="board-owner">{t.worker}<Status state={t.state}/></span>
                     </button>

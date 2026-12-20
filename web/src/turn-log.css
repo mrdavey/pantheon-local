@@ -1,9 +1,8 @@
 .paged-log { margin-top:.8rem; min-width:0; }
 .log-controls,.log-controls > div,.paged-log article header { display:flex; gap:.4rem; align-items:center; flex-wrap:wrap; }
 .log-controls,.paged-log article header { justify-content:space-between; }
-.log-page-label,.paged-log time,.paged-log header small,.activity-start { font-size:.77rem; color:var(--muted); }
+.log-page-label,.paged-log time,.paged-log header small { font-size:.77rem; color:var(--muted); }
 .log-page-label { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.35rem .8rem; padding:.65rem 0; }
-.activity-start { display:block; }
 .log-messages { max-height:min(54dvh,38rem); min-height:4rem; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; border-block:1px solid var(--line); overflow-wrap:anywhere; }
 .paged-log .log-event { padding:.8rem .35rem; margin:0; border-bottom:1px solid var(--line); }
 .paged-log .log-event:last-child { border-bottom:0; }

@@ -53,13 +53,14 @@ function layout(tasks, workers) {
   const visible = [...nodes.values()];
   const columns = [...new Set(visible.map((node) => node.column))].sort((a, b) => a - b);
   const positions = new Map(columns.map((depth, index) => [depth, index]));
+  const lanes = new Map(workers.map(worker => [worker, []]));
+  for (const node of visible) lanes.get(node.task.worker).push(node);
   let y = 16,
     width = stride;
 
-  for (const worker of workers) {
+  for (const lane of lanes.values()) {
     const counts = new Map();
-    for (const node of visible) {
-      if (node.task.worker !== worker) continue;
+    for (const node of lane) {
       const row = counts.get(node.column) || 0;
       node.x = 16 + stride * positions.get(node.column);
       node.y = y + row * rowHeight;
@@ -128,9 +129,9 @@ export function AssignmentMap({ run, tasks, offset, onDetails, renderDetails }) 
     [tasks, run.input.workers],
   );
   const graph = useMemo(() => layout(tasks, workers), [tasks, workers]);
+  const hues = useMemo(() => new Map(workers.map((worker, i) => [worker, (156 + i * 137.5) % 360])), [workers]);
   const highlighted = useMemo(() => chain(graph.edges, route.milestone || selected), [graph, route.milestone, selected]);
   const faded = (t) => (highlighted ? !highlighted.has(t.id) : !!agent && t.worker !== agent);
-  const shade = (worker) => (156 + workers.indexOf(worker) * 137.5) % 360;
   function focusTask(id) {
     select(id);
     onDetails(id, {agent:null});
@@ -206,7 +207,7 @@ export function AssignmentMap({ run, tasks, offset, onDetails, renderDetails }) 
               size="sm"
               variant="outline"
               className="agent-filter"
-              style={{ "--agent-hue": shade(w) }}
+              style={{ "--agent-hue": hues.get(w) }}
               aria-label={`Filter ${w} assignments`}
               aria-pressed={agent === w}
               onClick={() => {
@@ -270,7 +271,7 @@ export function AssignmentMap({ run, tasks, offset, onDetails, renderDetails }) 
                     className="map-node"
                     data-faded={faded(task)}
                     data-selected={selected === task.id}
-                    style={{ left: x, top: y, width: nodeWidth, "--agent-hue": shade(task.worker) }}
+                    style={{ left: x, top: y, width: nodeWidth, "--agent-hue": hues.get(task.worker) }}
                   >
                     <Button
                       variant="ghost"

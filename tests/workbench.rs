@@ -370,9 +370,22 @@ fn export(h: &Harness) -> Result<()> {
     git(&project, &["commit", "-m", "Add project guide"])?;
     let p = project.to_str().unwrap();
     let b = &h.b;
+    // A slow fixture launch can exhaust the sign-in probe's two seconds.
+    // Exercise the same recovery as a user, then require the exact status.
+    let recheck_unverified = || -> Result<()> {
+        if b.xpath("//body")
+            .text_content()?
+            .contains("Sign-in unverified")
+        {
+            h.click("Check again")?;
+            h.button("Use first").enabled(true)?;
+        }
+        Ok(())
+    };
     h.goto()?;
     b.role("heading", "Agent setup").visible()?;
     b.role("heading", "Your configured agents").visible()?;
+    recheck_unverified()?;
     h.click("Set up new agent")?;
     b.text("Sign in required").visible()?;
     let request = b.role("link", "Request new agent integration ↗");
@@ -386,8 +399,10 @@ fn export(h: &Harness) -> Result<()> {
     b.role("link", "Install Claude Code").visible()?;
     fs::write(h.dir.path().join("signed-in"), "")?;
     h.click("Check again")?;
+    b.text("Sign in required").absent()?;
     b.role("link", "Install Claude Code").visible()?;
     h.click("Done")?;
+    recheck_unverified()?;
     b.text("Signed in").visible()?;
     h.click("Settings for second")?;
     b.label("Benchmark effort").fill("high")?;
@@ -1276,6 +1291,40 @@ fn turn_activity(h: &Harness) -> Result<()> {
     h.b.label("View log for Create the run plan").focused()
 }
 scenario!(desktop_turn_activity, mobile_turn_activity, turn_activity);
+fn activity_during_run_updates(h: &Harness) -> Result<()> {
+    let run = h.svc.post(
+        "/runs",
+        &json!({"path":h.repo("slow-activity")?, "prompt":"Add quote export",
+            "coordinator":"first", "workers":["writer"]}),
+    )?;
+    let path = common::run_path(&run)?;
+    h.svc.wait_state(&path, "question")?;
+    h.goto()?;
+    h.run_button("Quote export").click()?;
+    h.click("Agents")?;
+
+    let (started, release) = h.proxy.hold_activity();
+    h.click("Activity Log")?;
+    started.recv_timeout(std::time::Duration::from_secs(10))?;
+    let (refreshed, release_refresh) = h.proxy.hold_activity();
+    h.svc.post(
+        &path,
+        &json!({"kind":"rename", "text":"Export with live updates"}),
+    )?;
+    h.b.role("heading", "Export with live updates").visible()?;
+
+    // The initial page must be usable while the revision refresh is still waiting.
+    let _ = release.send(());
+    h.b.label("Run activity").contains("Create the run plan")?;
+    refreshed.recv_timeout(std::time::Duration::from_secs(10))?;
+    let _ = release_refresh.send(());
+    Ok(())
+}
+scenario!(
+    desktop_activity_during_run_updates,
+    mobile_activity_during_run_updates,
+    activity_during_run_updates
+);
 fn live_turn_log(h: &Harness) -> Result<()> {
     use std::io::Write;
     let run = h.svc.post("/runs", &json!({"path":h.repo("live-log")?,"prompt":"Add quote export","coordinator":"first","workers":["writer"]}))?;
@@ -1418,7 +1467,7 @@ fn run_agents(h: &Harness) -> Result<()> {
             "agents-desktop.png"
         }))?;
     }
-    h.proxy.inject(Once::LogFailure);
+    h.proxy.inject(Once::RawLogFailure);
     h.click("Raw log")?;
     h.b.role("alert", "").contains("Temporarily unavailable")?;
     h.click("Try again")?;
@@ -1820,6 +1869,8 @@ fn run_dashboard(h: &Harness) -> Result<()> {
     let b = &h.b;
     let board = b.label("Run dashboard");
     board.contains("Write the open quotes export.")?;
+    // Opening Dashboard should not also render an entire hidden milestone table.
+    b.xpath("//table[@aria-label='Milestones']").absent()?;
     b.xpath("//section[@aria-label='Agent messages']")
         .contains("Temporarily unavailable")?;
     let url = b.url()?;
@@ -2208,6 +2259,7 @@ fn assignment_map(h: &Harness) -> Result<()> {
     h.run_button(goal).click()?;
     h.click("Milestones")?;
     let b = &h.b;
+    b.xpath("//table[@aria-label='Milestones']").visible()?;
     let workspace_bounds = || {
         b.eval(
             "return [document.querySelector('.run-workspace').getBoundingClientRect().x, document.querySelector('.app').clientHeight]",
