@@ -209,7 +209,7 @@ export default function RunsIndex({ runs, navigate, route }) {
       )}
       {rows.length === 0 && <section className="empty-runs">
         <SearchX aria-hidden="true"/>
-        <p role="status">No matching runs.</p>
+        <p role="status">No runs match these filters.</p>
         <Button variant="outline" onClick={() => changeRoute({q:null, group:null, status:null})}>Clear filters</Button>
       </section>}
     </section>

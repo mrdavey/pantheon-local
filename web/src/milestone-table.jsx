@@ -58,7 +58,7 @@ export function MilestoneTable({ run, tasks, api, act, busy, onSelect, card, que
         <p role="alert">
           {error}{" "}
           <Button variant="outline" onClick={() => setRetry((n) => n + 1)}>
-            Retry dates
+            Reload completion dates
           </Button>
         </p>
       )}

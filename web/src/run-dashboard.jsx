@@ -53,7 +53,7 @@ function DashboardMetrics({ run, api, working }) {
       <div><dt>Elapsed</dt><dd>{data ? formatDuration(bounds.end - bounds.first) : "—"}</dd></div>
       <div><dt>Agents working</dt><dd>{working}</dd></div>
     </dl>
-    {error ? <p role="status">{error} <Button size="sm" variant="outline" onClick={retryMetrics}>Retry metrics</Button></p>
+    {error ? <p role="status">{error} <Button size="sm" variant="outline" onClick={retryMetrics}>Reload usage</Button></p>
       : data ? <><SettledTokenDetails data={data}/><TokenTrend turns={data.turns} start={bounds.first} end={bounds.end}/></>
       : <Loading>Loading metrics…</Loading>}
   </>;
@@ -88,7 +88,7 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
     {run.state === "review" && <div className="review-ready">
       <PackageCheck aria-hidden="true"/>
       <strong>{implementations.length
-        ? (implementations.length === 1 ? "Implementation ready for review" : implementations.length + " implementations ready for review")
+        ? (implementations.length === 1 ? "Checks passed. Review the changes." : implementations.length + " implementations ready for review")
         : "Results ready for review"}</strong>
       <Button asChild variant="default" className="primary">
         <RouteLink reset values={runDestination(run.id, implementations.length ? "implementations" : "experiment")}>
@@ -108,7 +108,7 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
           id:t.id, details:{milestone:t.id}, text:shortSummary(t.goal) || t.id, state:t.state
         }))}/>
       </> : <div className="pending-plan">
-        <p>No milestones yet.</p>
+        <p>{run.state === "planning" ? "The coordinator is splitting your brief into milestones." : "No milestones in this round."}</p>
         {run.input.prompt && <blockquote>{shortSummary(run.input.prompt, 180)}</blockquote>}
       </div>}
     </DashboardCard>
@@ -116,7 +116,7 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
       <DashboardMetrics run={run} api={api} working={active.length}/>
     </DashboardCard>
     <DashboardCard run={run} feed title="Activity Log" tab="activity" icon={Activity}>
-      <RecentFeed run={run} tab="activity" title="activity" api={api} path={path + "/activity?size=20"} revision={run.revision} field="items" empty="No activity yet."
+      <RecentFeed run={run} tab="activity" title="activity" api={api} path={path + "/activity?size=20"} revision={run.revision} field="items" empty="No agent activity yet."
         toRow={row => ({id:row.id, details:{turn:row.id}, text:shortSummary(row.detail, 85) || activityRoles[row.role] || row.role, state:row.state})}/>
     </DashboardCard>
     <DashboardCard run={run} title="Agents" tab="agents" icon={Users}>
@@ -129,7 +129,7 @@ export function RunDashboard({ run, api, implementations, onOpenChat }) {
       }))}/>
     </DashboardCard>
     <DashboardCard run={run} feed title="Agent messages" tab="messages" icon={MessagesSquare}>
-      <RecentFeed run={run} tab="messages" title="agent messages" api={api} path={path + "/messages"} revision={run.mail_revision} field="messages" empty="No agent messages yet."
+      <RecentFeed run={run} tab="messages" title="agent messages" api={api} path={path + "/messages"} revision={run.mail_revision} field="messages" empty="No messages between agents yet."
         toRow={m => ({id:m.id, details:{message:m.id}, by:m.sender?.worker || m.sender?.name, text:shortSummary(m.text, 100)})}/>
     </DashboardCard>
     <DashboardCard run={run} title="Experiment" tab="experiment" icon={FlaskConical}>

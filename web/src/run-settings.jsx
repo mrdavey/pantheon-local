@@ -41,11 +41,11 @@ export function RunSettings({
     (release) => !["deployed", "rolled-back", "failed", "superseded", "cancelled"].includes(release.state),
   );
   const reason = pendingRelease
-    ? "Finish or reconcile the release first."
+    ? "Resolve the pending release before deleting this run."
     : !paused && !landed
       ? "Pause the run before deleting it."
       : active
-        ? "Waiting for active work to stop."
+        ? "Wait for active work to finish before deleting this run."
         : "";
   const workspace = runProjectPath(run);
   function agent(name) {
@@ -81,7 +81,7 @@ export function RunSettings({
       {confirm ? (
         <>
           <p>
-            This permanently removes the run history, logs, and private checkouts. Your project folder and
+            Permanently delete this run’s history, logs, and private checkouts. Your project folder and
             landed commits stay on disk.
           </p>
           <div className="actions">
@@ -155,7 +155,7 @@ export function RunSettings({
                       send(run, { kind: "resume", tokens: overBudget ? 0 : run.input.token_target })
                     }
                   >
-                    {overBudget ? "Continue without target" : "Resume"}
+                    {overBudget ? "Continue without token target" : "Resume"}
                   </Button>
                 )}
                 {!landed && !paused && (

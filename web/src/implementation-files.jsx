@@ -37,11 +37,11 @@ export function ImplementationFiles({ api, run, candidate, path = "", onClose, e
       {parts.map((part,i) => <React.Fragment key={i}><ChevronRight aria-hidden="true"/><Button variant="link" onClick={() => open(parts.slice(0,i+1).join("/"))}>{part}</Button></React.Fragment>)}
     </nav>
     {!current && <Loading>Loading files…</Loading>}
-    {current?.error && <div role="alert">{current.error} <Button variant="outline" onClick={() => {setResult(null);setRetry(n => n+1);}}>Try again</Button></div>}
+    {current?.error && <div role="alert">Couldn’t load this path. {current.error} <Button variant="outline" onClick={() => {setResult(null);setRetry(n => n+1);}}>Try again</Button></div>}
     {entries && <ul className="snapshot-list">{entries.map(entry => <li key={entry.name}><Button variant="ghost" disabled={entry.kind === "commit"} onClick={() => open([...parts,entry.name].join("/"))}>
       {entry.kind === "tree" ? <Folder/> : <File/>}{entry.name}{entry.kind === "commit" && " (submodule)"}</Button></li>)}</ul>}
-    {entries?.length === 0 && <p>Empty directory.</p>}
-    {data?.kind === "text" && (data.text === "" ? <p>Empty file.</p> : /\.(md|markdown|mdown|mkd)$/i.test(path) ? <Markdown>{data.text}</Markdown> : <pre className="snapshot-source">{data.text}</pre>)}
+    {entries?.length === 0 && <p>This folder is empty.</p>}
+    {data?.kind === "text" && (data.text === "" ? <p>This file is empty.</p> : /\.(md|markdown|mdown|mkd)$/i.test(path) ? <Markdown>{data.text}</Markdown> : <pre className="snapshot-source">{data.text}</pre>)}
     {current?.imageUrl && <img src={current.imageUrl} alt={parts.at(-1)} className="snapshot-image"/>}
     {data?.reason && <p>{data.reason}</p>}
   </Dialog>;

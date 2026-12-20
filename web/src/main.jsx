@@ -69,7 +69,7 @@ async function api(path, body, signal) {
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => null);
-    const problem = new Error(response.status === 401 ? "Open the workbench link in Terminal. On the Pantheon screen, you can also press Enter." : detail?.error || response.statusText || `Request failed (${response.status}).`);
+    const problem = new Error(response.status === 401 ? "Open the workbench link in Terminal or press Enter in the Pantheon launcher." : detail?.error || response.statusText || `Request failed (${response.status}).`);
     problem.status = response.status;
     throw problem;
   }
@@ -136,7 +136,7 @@ function Candidate({ route, run, candidate, act, busy, name, landed, explain, op
     {canLand && <>
       {!run.repo.Target && <Label>Target branch<Input value={target} onChange={(event) => setTarget(event.target.value)} /></Label>}
       {needsSelection && <p>Select this implementation in Experiment after reviewing the criteria.</p>}
-      {blocked && <p>Answer the blocking questions before landing this implementation.</p>}
+      {blocked && <p>Answer the open questions in Needs you before merging.</p>}
       <div className="actions">
         <Button variant="default" className="primary" disabled={busy || blocked || needsSelection || !!run.combination || (!run.repo.Target && !target.trim())}
           onClick={() => act({ kind: "land", candidate: candidate.id, text: target })}>
@@ -145,7 +145,7 @@ function Candidate({ route, run, candidate, act, busy, name, landed, explain, op
         <Button variant="outline" disabled={busy || !!run.combination} onClick={() => show("revision")}>Request change</Button>
       </div>
       {panel === "revision" && <Dialog title="Request a change" onClose={() => show(null)}>
-        <Question text="What should change?" submitLabel="Request revision" busy={busy} onAnswer={async (text) => {
+        <Question text="What should the team change before you merge?" submitLabel="Request revision" busy={busy} onAnswer={async (text) => {
           if (await act({ kind: "change", candidate: candidate.id, text })) show(null);
         }} /></Dialog>}
     </>}
@@ -250,7 +250,7 @@ function RunView({ runs, implementations, projectIssues, run, send, perform, bus
     </header>
     {projectIssues.length > 0 && !sameQuestion && <div className="notice project-inbox-banner" role="status">
       <div><strong>Needs you</strong><span>{projectIssues.length === 1 ? shortSummary(projectIssues[0].issue.text || projectIssues[0].issue.finding || projectIssues[0].issue.id) : `${projectIssues.length} items need your attention in this project.`}</span></div>
-      <Button variant="outline" onClick={openInbox}>Open Needs you</Button>
+      <Button variant="outline" onClick={openInbox}>Review items</Button>
     </div>}
     <div className="run-body">
     <nav className="run-tabs" aria-label="Run views" ref={nav}>
@@ -459,7 +459,7 @@ function App() {
   const current = runs.find((run) => run.id === selection);
   const implementations = current ? successful(current) : [];
   useEffect(() => {
-    const name = current ? runTitle(current) : ({ new:"Start a run", setup:"Agent setup", inbox:"Needs you", runs:"Runs" })[route.page];
+    const name = current ? runTitle(current) : ({ new:"New run", setup:"Agent setup", inbox:"Needs you", runs:"Runs" })[route.page];
     document.title = name ? name + " · Pantheon Local" : "Pantheon Local";
   }, [current, route.page]);
   const openPage = (next, tab) => {
@@ -502,7 +502,7 @@ function App() {
   const settingsRun = runs.find(run => run.id === settingsId);
   const settingsButton = (run) => <Button variant="outline" type="button" className="run-settings-button" aria-label="Run settings" title="Run settings" onClick={() => { setError(""); changeRoute({settings:run.id, brief:null}); }}><Settings aria-hidden="true"/></Button>;
   const navProps = (id) => ({ "aria-current": selection === id ? "page" : undefined, onClick: () => navigate(id) });
-  return <div className="app" data-collapsed={collapsed}>
+  return <div className="app" data-collapsed={collapsed} data-page={route.page}>
     {!setup && !connectionError && <Loading top>Connecting to Pantheon Local…</Loading>}
     {setup && connectionError && connectionError.status !== 401 && <Loading top>Reconnecting to Pantheon Local…</Loading>}
     {setup && checking && <Loading top>Checking local agents…</Loading>}
@@ -552,19 +552,19 @@ function App() {
         <Button variant="outline" type="button" onClick={() => { sessionStorage.setItem("local-swarm-dismissed-update", update.latest); setDismissedUpdate(update.latest); }} aria-label="Dismiss update notice">×</Button>
       </div>}
       {connectionError && <Alert className="notice error" variant="destructive">
-        <span>{connectionError.status === 401 ? connectionError.message : setup ? "Run updates paused. Reconnecting…" : `Couldn’t load Pantheon Local. ${connectionError.message}`}</span>
+        <span>{connectionError.status === 401 ? connectionError.message : setup ? "Reconnecting to resume live updates…" : `Couldn’t load Pantheon Local. ${connectionError.message}`}</span>
         {!setup && connectionError.status !== 401 && <Button variant="outline" onClick={() => { setConnectionError(null); setStartup((value) => value + 1); }}>Try again</Button>}
       </Alert>}
       {error && <div className="feedback">
         <Alert className="notice error" variant="destructive"><span>{error}</span><Button variant="outline" onClick={() => setError("")} aria-label="Dismiss error">×</Button></Alert>
       </div>}
-      {setup && selection === "" && route.from && !followup && <section><h1>Implementation unavailable</h1>
+      {setup && selection === "" && route.from && !followup && <section><h1>This implementation is no longer available</h1>
         <Button onClick={() => navigate("runs")}>Back to runs</Button></section>}
       {setup && !(selection === "" && route.from && !followup) && <div hidden={selection !== ""}>
         <Brief key={followup ? followup.id + "/" + route.implementation : draftVersion} followup={followup} implementation={route.implementation} setup={setup} {...{ api, report, checking, checkError }} cwd={sessionStorage.getItem(cwdKey) || setup.cwd || ""} agentChoice={agentChoice} onSetup={() => navigate("setup")} {...{ onCreate, perform, busy }} />
       </div>}
       {selection === "runs" && setup && <Suspense fallback={<Loading>Loading runs…</Loading>}><RunsIndex {...{runs,navigate,route}}/></Suspense>}
-      {setup && route.page === "run" && !current && <section><h1>Run unavailable</h1><Button onClick={()=>navigate(runs.length ? "runs" : "")}>Back to runs</Button></section>}
+      {setup && route.page === "run" && !current && <section><h1>This run is no longer available</h1><Button onClick={()=>navigate(runs.length ? "runs" : "")}>Back to runs</Button></section>}
       {current ? <RunView runs={runs} implementations={implementations} route={route} key={current.id} run={current} verifyImplementation={verifyImplementation} connected={!connectionError} settings={settingsButton(current)} openRun={navigate} projectIssues={projectIssues} openInbox={() => changeRoute({page:"inbox", project:current.project || current.id}, {reset:true})} {...{ send, perform, busy }} /> :
         selection === "inbox" ? <Inbox runs={runs} act={send} open={navigate} busy={busy} /> :
         selection === "setup" ? <AgentSetup api={api} {...{ report, checking }} error={checkError} refresh={refreshAgents} saveModel={updateModel} onContinue={useAgent} /> :

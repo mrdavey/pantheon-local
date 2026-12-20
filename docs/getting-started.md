@@ -12,7 +12,7 @@ On **Runs**, choose **Waiting** for runs with a question, a blocker, a token lim
 
 ## Connect an agent
 
-**Agent setup** checks for Git and installed agent profiles. Select **Use** beside a configured agent, or open **Set up new agent** for installation and sign-in instructions. Select **Check again** to refresh the list.
+**Agent setup** checks for Git and installed agent profiles. Select **Use** beside a configured agent, or open **Set up an agent** for installation and sign-in instructions. Select **Check again** to refresh the list.
 
 | Agent | Setup |
 | --- | --- |
@@ -44,13 +44,13 @@ In **Milestones**, switch between **Table**, **Map**, and **Kanban**. Select any
 
 On the map, choose a colored worker filter to dim other workers’ assignments. Choose **All** to clear it. Select an assignment to trace its prerequisites and downstream work. Click the canvas to clear the chain. Selecting the card opens the same assignment sidebar as the table and board, including status, tokens, estimated cost, duration, and **Explain this**. Elapsed time starts at the first worker turn and includes waits between attempts. It updates each second during work and shows the final duration after completion. **Full screen** expands the map and Escape returns to the run.
 
-Choose **Add task**, describe the work, then select **Create milestone(s)**. The loading bar stays visible while the coordinator prepares a reply. The workbench then opens that reply in **Coordinator chat**. Review the proposed milestones and choose **Add to run**. Any extra checks join the run’s suite. You can also request milestones in coordinator chat. Adding work after landing starts a new round.
+Choose **Add task**, describe the work and select **Request milestones**. Review the proposal in **Coordinator chat**. Select **Add to run** to accept it. Any extra checks join the run’s suite. You can also request milestones in coordinator chat. Adding work after landing starts a new round.
 
 Open **Agents** to see the coordinator, workers, and their delegated assignments. Select an agent or assignment to open its latest output. Use **Turn** to inspect earlier attempts. **Output** shows messages, commands, errors and any reasoning the harness publishes. **Raw log** shows the captured log records. A reasoning-token count appears when the harness reports one.
 
 Open **Agent messages** to follow the run's group conversation. Each message names the sender and recipients. In **Map**, select an arrow to open both agents’ messages, including earlier topics and replies in either direction. Open **Delivery details** to see who acknowledged it, which deliveries are still queued, and which messages go through a parent. Select **View turn** beside a receipt to open its activity log. Follow a reply to read its thread. **View messages** in Agents and milestone details opens a filtered timeline. Use **Coordinator chat** to give direction.
 
-Native subagents appear under the turn that started them when the harness identifies them. A child can have a result with **Transcript unavailable** when the harness only reports the result. The run keeps its recorded logs after landing or stopping, including across service restarts. Deleting the run removes these saved logs.
+Native subagents appear under the turn that started them when the harness identifies them. If an agent only reports the result, you’ll see **No transcript available for this subagent.** The run keeps its recorded logs after landing or stopping, including across service restarts. Deleting the run removes these saved logs.
 
 Use **Coordinator chat** at the bottom to show or hide the dock. The chat floats over the current tab. Minimize it to reach content underneath. The dock’s full-screen button opens the **Coordinator chat** tab. Your conversation and current draft follow you between the two views. You can send follow-ups while the coordinator is replying. **Queued** means the message is waiting. **Delivered to active turn** means Codex accepted the update during its current reply. The composer shows the coordinator’s agent, model, and thinking effort. In the tab, choose **+ → Attach files** to send up to 16 files totaling 16 MiB with a message.
 
@@ -65,7 +65,7 @@ In **Metrics**, choose an agent, model, role or time range. Time ranges end at t
 
 ## If setup gets stuck
 
-- **Project folder has files but no commits.** Choose an empty folder for a new project. To use existing files, use **Advanced settings → Initial import files → Choose files…**. Select multiple files, choose **Add more files…** to add another batch, or remove individual entries before starting. These files become the first Git commit. Pantheon checks the selection before initializing a new repository. Once Git initializes the folder, it stays a repository if setup stops. If Pantheon reports that the first commit was saved but the index update failed, resolve the Git error and run `git restore --staged -- <selected-files>` for the imported files. Retry with the initial import selection cleared.
+- **Project folder has files but no commits.** Choose an empty folder for a new project. To use existing files, use **Advanced settings → Files to import at the start → Choose files…**. Select multiple files, choose **Add more files…** to add another batch, or remove individual entries before starting. These files become the first Git commit. Pantheon checks the selection before initializing a new repository. Once Git initializes the folder, it stays a repository if setup stops. If Pantheon reports that the first commit was saved but the index update failed, resolve the Git error and run `git restore --staged -- <selected-files>` for the imported files. Retry with the initial import selection cleared.
 - **Folder access denied on Mac.** In System Settings → Privacy & Security → Files & Folders, allow your launching terminal to access the project folder, then reopen the workbench. You can also choose a project outside the protected folder.
 - **Browse is unavailable on Linux.** Enter the project path, or install Zenity or KDialog on the computer running Pantheon Local.
 - **A worker stopped after committing.** If the worker reported a blocker, retrying asks it to confirm the existing commit. If you reviewed and committed a repair in its checkout while it was blocked, **Retry milestone** can recover that new commit after checking the work.

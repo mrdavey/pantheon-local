@@ -2,7 +2,7 @@
 
 ## Run a team
 
-New runs start with one coordinator and three workers. In **Team**, choose **Add agent**, pick a harness, set the model ID and thinking effort, and select **Add to pool**. You can add the same profile more than once and give each worker its own model and thinking effort. To change one, open its **Settings** and choose **Apply to this agent**. The coordinator has its own model settings. Each worker in the pool owns work in the plan. Dependencies still determine which milestones can run concurrently. Describe the outcome, how you’ll test it, and what you want to improve. For example, “Make quote search faster on our existing queries. Exact title matches must still rank first.”
+New runs start with one coordinator and three workers. To add a worker, open **Team → Add agent**, choose a profile, set the model and thinking effort, then select **Add worker**. You can add the same profile more than once and give each worker its own model and thinking effort. To change one, open its **Settings** and choose **Apply to this agent**. The coordinator has its own model settings. Each worker in the pool owns work in the plan. Dependencies still determine which milestones can run concurrently. Describe the outcome, how you’ll test it, and what you want to improve. For example, “Make quote search faster on our existing queries. Exact title matches must still rank first.”
 
 The coordinator asks before assigning work if a missing decision would change the implementation or its checks. Planning answers survive a restart or coordinator change. Workers can start independent milestones in parallel once planning is complete. Pantheon runs the coordinator’s checks automatically on the integrated work.
 
@@ -34,7 +34,8 @@ Select at least two worker profiles, then choose **Advanced settings → Worker 
 
 | Routing setting | Selection |
 | --- | --- |
-| Balance benchmark score and cost | Lowest cost per trial within 5 percentage points of the best score |
+| Let the coordinator choose | Use the coordinator’s assignment |
+| Balance score and cost | Lowest cost per trial within 5 percentage points of the best score |
 | Highest benchmark score | Highest score, with lower cost breaking a tie when available |
 | Favor lower cost | Lowest cost per trial within 15 percentage points of the best score |
 

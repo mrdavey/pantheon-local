@@ -244,7 +244,7 @@ function AgentUsageRow({ group }) {
             <TableCell colSpan={5}>
               {settled
                 ? <SettledTokenList label={label} totalLabel="Settled tokens" total={settled.tokens} parts={settled.parts} />
-                : <span className="usage-note">No settled token receipt in this selection.</span>}
+                : <span className="usage-note">No final token counts in the selected time range.</span>}
             </TableCell>
           </TableRow>
         </CollapsibleContent>
@@ -259,7 +259,7 @@ export function TokenTrend({ turns, start, end }) {
     if (total.tokens == null) return null;
     return usagePlot(events, "tokens", "total", start, Math.max(1, end - start));
   }, [turns, start, end]);
-  if (!plot) return <p>No token history yet.</p>;
+  if (!plot) return <p>No token usage recorded yet.</p>;
   const height = 50;
   const scale = Math.max(1, plot.max);
   const y = value => height - height * value / scale;
@@ -477,7 +477,7 @@ function ShareChart({ groups, field }) {
     arc += (100 * g[field]) / total;
     return usageColors[i % usageColors.length] + " " + from + "% " + arc + "%";
   });
-  if (!total) return <p className="usage-empty">No positive usage in this selection.</p>;
+  if (!total) return <p className="usage-empty">No usage to compare for this selection.</p>;
   return (
     <figure className="usage-shares">
       <div
@@ -525,7 +525,7 @@ export function Metrics({ run, api }) {
       const p = run.profiles?.[id];
       return {
         agent: id,
-        model: p?.model || p?.detected?.model || p?.detected?.label || "Harness default",
+        model: p?.model || p?.detected?.model || p?.detected?.label || "Agent default",
         samples: [],
       };
     });
@@ -584,7 +584,7 @@ export function Metrics({ run, api }) {
               retryMetrics();
             }}
           >
-            Retry metrics
+            Reload usage
           </Button>
         </div>
       )}
@@ -638,7 +638,7 @@ export function Metrics({ run, api }) {
           </dl>
           {legacyTotal != null && (
             <p className="usage-note">
-              This older run has a saved token total. Its per-turn receipts are unavailable.
+              This older run has a saved token total without per-turn usage records.
             </p>
           )}
           {(summary.missingCost > 0 || summary.missingTokens > 0) && (
@@ -676,7 +676,7 @@ export function Metrics({ run, api }) {
               </Button>
               <span role="status">
                 {pricingBusy
-                  ? "Coordinator is checking published rates."
+                  ? "The coordinator is looking up published token prices."
                   : lookupMessage && lookupMessage !== "Finding model prices…"
                     ? lookupMessage
                     : run.pricing_status}
@@ -756,7 +756,7 @@ export function Metrics({ run, api }) {
               )
             ) : (
               <p className="usage-empty">
-                {summary.turns ? "No readings for this metric yet." : "No usage in this selection."}
+                {summary.turns ? "No values recorded for this metric yet." : "No usage matches these filters and time range."}
               </p>
             )}
           </section>
@@ -765,7 +765,7 @@ export function Metrics({ run, api }) {
               Claude and compatible adapters supply a USD estimate. For supported Codex models, Pantheon
               applies standard API rates to input, cached input, and output tokens. Your subscription, service
               tier, and invoice can differ. The coordinator can look up missing rates. Estimates require a
-              token breakdown unless every category has the same price. Missing readings appear as a dash.
+              token breakdown unless every category has the same price. A dash means the value is unavailable.
             </p>
             {Object.entries(run.model_rates || {}).map(([name, rate]) => (
               <p key={name}>

@@ -17,6 +17,9 @@ fn assets(root: &Path, dir: &Path, code: &mut String) -> io::Result<()> {
                     Some("js") => "text/javascript",
                     Some("css") => "text/css",
                     Some("svg") => "image/svg+xml",
+                    Some("webp") => "image/webp",
+                    Some("woff2") => "font/woff2",
+                    Some("txt") => "text/plain; charset=utf-8",
                     _ => "application/octet-stream",
                 };
                 code.push_str(&format!(

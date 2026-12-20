@@ -81,10 +81,10 @@ function BriefAttachment({ name, path, api }) {
       ) : file.text != null ? (
         <>
           {/^(md|markdown)$/.test(extension) ? <Markdown>{file.text}</Markdown> : <pre>{file.text}</pre>}
-          {file.truncated && <small>Download to read the full file.</small>}
+          {file.truncated && <small>Download the file to read the rest.</small>}
         </>
       ) : (
-        <p>Preview unavailable.</p>
+        <p>This file has no preview.</p>
       )}
     </li>
   );

@@ -22,7 +22,7 @@ function SelectionRule({ rule }) {
         {name} must be {direction(name) === "lower" ? "at most" : "at least"} {limit} {unit(name)}
       </li>)}
       {rule.minimum > 0 && <li>Improve on the baseline by at least {rule.minimum} {unit(rule.objective)}</li>}
-      {rule.min_lead > 0 && <li>Lead the next candidate by at least {rule.min_lead} {unit(rule.objective)}</li>}
+      {rule.min_lead > 0 && <li>Beat the next-best implementation by at least {rule.min_lead} {unit(rule.objective)}</li>}
       {rule.min_samples > 0 && <li>At least {rule.min_samples} samples per metric</li>}
       {rule.tie_break && <li>Break ties with {direction(rule.tie_break)} {rule.tie_break}</li>}
     </ul>
@@ -39,7 +39,7 @@ function CheckSummary({ argv, preview = false }) {
   let summary;
   if (["npm", "yarn", "pnpm"].includes(name)) {
     const script = args.length === 2 && args[0] === "run" ? args[1] : args.length === 1 ? args[0] : "";
-    summary = Object.hasOwn(scripts, script) ? scripts[script] : name === "npm" && script === "ci" ? "Install locked dependencies" : null;
+    summary = Object.hasOwn(scripts, script) ? scripts[script] : name === "npm" && script === "ci" ? "Install dependencies from the lockfile" : null;
   }
   if (preview) summary = "Start the local preview";
   if (!summary) return <Command argv={argv} />;
@@ -72,19 +72,19 @@ export function RecipeEditor({ recipe, busy, label, submitLabel, onSave }) {
     {draft === null && recipe.cases?.length > 0 && <Disclosure title={<>{recipe.cases.length} measured {recipe.cases.length === 1 ? "case" : "cases"}</>}>
       <ul className="check-list">{recipe.cases.map((entry, index) => <li key={index}>
         <strong>{entry.id}</strong> · {entry.samples || 1} {(entry.samples || 1) === 1 ? "sample" : "samples"}
-        {entry.required ? " · Required" : ""}{entry.holdback ? " · Held back" : ""}
+        {entry.required ? " · Required" : ""}{entry.holdback ? " · Case details withheld" : ""}
         {entry.program ? <pre>{entry.program}</pre> : <p><code>{entry.driver}</code></p>}
       </li>)}</ul>
     </Disclosure>}
     {draft === null && recipe.preview?.length > 0 && <CheckSummary argv={recipe.preview} preview />}
     {draft === null && recipe.rubric && <p>Review criteria · {recipe.rubric}</p>}
-    <Disclosure open={editing} onOpenChange={setEditing} title="View or edit JSON">
+    <Disclosure open={editing} onOpenChange={setEditing} title="Edit JSON">
       <Label>{label}<Textarea rows={8} spellCheck={false} aria-invalid={invalid || undefined}
         value={draft ?? JSON.stringify(recipe, null, 2)} onChange={(event) => {
           setDraft(event.target.value);
           setInvalid(false);
         }} /></Label>
-      {invalid && <p role="alert">Enter a valid JSON object.</p>}
+      {invalid && <p role="alert">Enter a valid JSON object. Check the quotes, commas, and braces.</p>}
     </Disclosure>
     <Button variant="outline" type="submit" className="primary" disabled={busy}>{submitLabel}</Button>
   </form>;

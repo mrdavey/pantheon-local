@@ -1,11 +1,12 @@
 .app .setup { max-width:55rem; margin-inline:auto; padding-block-start:clamp(0rem,5dvh - 2rem,3rem); }
 .setup .configured { padding:1.3rem 1.4rem; }
-.configured h2 { margin:0 0 1rem; font-size:1rem; }
+.configured h2 { margin:0 0 1rem; color:var(--muted); font:500 .84rem/1.5 var(--mono); letter-spacing:.03em; }
 .configured-row { display:flex; align-items:center; justify-content:space-between; gap:.6rem; padding:.9rem 0; border-top:1px solid var(--line); }
 .configured-row > div:first-child { min-width:0; display:grid; grid-template-columns:auto minmax(0,1fr); gap:.15rem .85rem; align-items:center; justify-items:start; overflow-wrap:anywhere; }
 .configured-row strong { font-weight:570; }
 .agent-mark { display:grid; place-items:center; grid-row:span 2; width:2.75rem; height:2.75rem; background:var(--wash); color:var(--muted); border-radius:.7rem; }
 .agent-mark svg { width:1.3rem; }
+.agent-mark img { width:1.55rem; height:1.55rem; filter:var(--mark); }
 .configured-row .state { background:none; padding:0; border:0; font-weight:450; }
 .configured-row .agent-actions { flex-wrap:nowrap; }
 .configured-row .agent-actions button { font-size:.88rem; padding:.4rem .85rem; }

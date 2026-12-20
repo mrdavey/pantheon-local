@@ -71,7 +71,7 @@ export function runLoadingMessage(run) {
   const active = coordinatorTurn(run);
   if (active) return coordinatorActivities[active.role] + "…";
   if (run.state === "stopped") return "";
-  if (run.combination) return "Planning the combination…";
+  if (run.combination) return "Planning how to combine changes…";
   return ({
     planning: "Creating the plan…",
     repairing: "Planning a repair…",

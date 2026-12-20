@@ -1,6 +1,6 @@
 # Pantheon Local
 
-Pantheon Local coordinates command-line coding agents on a local Git project. In the browser, you give the team a goal, answer the coordinator’s questions, and review a tested commit. For a single patch and a review, a direct CLI handoff is usually simpler.
+Give your coding agents one brief. Pantheon Local splits the work across separate Git checkouts on your computer and tests the changes together. Review the resulting commit or let Pantheon merge it when the checks pass.
 
 ## When to use it
 
@@ -30,7 +30,7 @@ Below the link, the terminal shows the run ID, status, number of agents working,
 
 ### Start a run
 
-1. Configure your agent in its CLI or Hermes Desktop. Open **Runs → + New run** (or **Runs** for your first run), describe the goal, and attach any reference files. A new team starts with one coordinator and three workers. Under **Team**, use **Add agent** to choose a harness, model ID, and thinking effort. Add or remove workers to set the team size. Each agent has its own settings, even when several use the same harness.
+1. Configure your agent in its CLI or Hermes Desktop. Open **Runs → + New run** (or **Runs** for your first run), describe the goal, and attach any reference files. A new team starts with one coordinator and three workers. To add a worker, open **Team → Add agent**, choose an agent profile and model settings, then select **Add worker**. Workers can share a profile and use different models.
 2. Confirm the project folder (it defaults to the folder where you ran `swarm open`), then select **Start run**. From the prompt, press **⌘ Enter** on macOS or **Ctrl Enter** on Linux to start a ready run.
 3. Answer planning questions on **Dashboard** or **Milestones**. Workers start as soon as the plan is ready. Follow assignments in **Milestones → Map** and monitor usage in **Metrics**. Pantheon runs the coordinator’s acceptance checks automatically when the milestones finish. Passing work auto-lands when your target branch has clean tracked files and the merge can preserve local files unless you choose **Review before landing** in **Advanced settings**. After landing, Pantheon moves the run’s worker folder to Trash. [First run and troubleshooting](docs/getting-started.md)
 
@@ -50,9 +50,9 @@ Describe the change and choose the Git project that should receive it.
 
 ![New run form with a quote-export brief, the project folder, and a team of four agents](docs/screenshots/new-run.png)
 
-### 2. Configure the worker pool
+### 2. Choose your team
 
-Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’s harness, model, and thinking effort. The example uses two workers, `writer` and `second`. Select **Settings** beside a worker to change just that agent. Choose **Done**, then **Start run**. The coordinator uses its profile name with a coordinator suffix, such as `codex-coordinator`. Native workers get names such as `codex-scout`. Before planning, Pantheon checks the team and reports any model or effort corrections in coordinator chat.
+Open **Team** and choose a coordinator. Use **Add agent** to pick each worker’s profile, model and thinking effort. The example uses two workers, `writer` and `second`. Select **Settings** beside a worker to change just that agent. Choose **Done**, then **Start run**. The coordinator uses its profile name with a coordinator suffix, such as `codex-coordinator`. Native workers get names such as `codex-scout`. Before planning, Pantheon checks the team and reports any model or effort corrections in coordinator chat.
 
 ![Team dialog with a coordinator and two independently configurable workers](docs/screenshots/worker-pool.png)
 

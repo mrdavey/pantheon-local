@@ -36,7 +36,7 @@ export function Inbox({ runs, act, open, busy }) {
   return <section className="panel inbox-page">
     <h1 tabIndex={-1}>Needs you</h1>
     {route.project && <Button variant="outline" onClick={() => changeRoute({project:null})}>Show all projects</Button>}
-    {active.length ? active.map(card) : <div className="empty-inbox"><InboxIcon aria-hidden="true"/><p>No open questions or blockers in your inbox.</p></div>}
+    {active.length ? active.map(card) : <div className="empty-inbox"><InboxIcon aria-hidden="true"/><p>No open questions or blockers.</p></div>}
     {past.length > 0 && <><Button variant="outline" aria-expanded={history} onClick={() => setHistory(!history)}>{history ? "Hide history" : "Show history"}</Button>
       {history && <section aria-label="Inbox history">{past.map(card)}</section>}</>}
   </section>;
@@ -53,7 +53,7 @@ function InboxItem({ run, issue, type, act, open, busy }) {
     <Button variant="outline" className="text-button" onClick={() => open(run.id)}>{runTitle(run)}</Button>
     {type === "question" ? <>
       <h2>{issue.text}</h2>
-      {host && <><p>These commands run as your local account in a clean checkout of <code>{host.commit}</code>.</p>
+      {host && <><p>Approval runs these commands once under your local account in a clean checkout of <code>{host.commit}</code>.</p>
         <pre>{host.recipe.checks.map(argv => JSON.stringify(argv)).join("\n")}</pre></>}
       {host && !resolved ? <div className="actions">
         <Button disabled={busy} onClick={() => act(run, {kind:"approve-host-verification", task:issue.id, candidate:host.candidate, scope:host})}>Approve one host run</Button>
@@ -65,8 +65,8 @@ function InboxItem({ run, issue, type, act, open, busy }) {
         {issue.choices?.length > 0 && <div className="actions">{issue.choices.map((choice, i) =>
           <Button variant="outline" key={i} type="button" onClick={() => setAnswer(choice)}>{choice}</Button>)}</div>}
         <Label>Answer<Textarea required value={answer} onChange={event => setAnswer(event.target.value)} /></Label>
-        {issue.tasks?.length > 0 && <p>Waiting work · {issue.tasks.join(", ")}</p>}
-        {issue.blocking && <p className="muted">This run needs an answer to continue.</p>}
+        {issue.tasks?.length > 0 && <p>Milestones waiting for an answer · {issue.tasks.join(", ")}</p>}
+        {issue.blocking && <p className="muted">Answer to unblock the run.</p>}
         <div className="actions"><Button variant="default" className="primary" disabled={busy || !answer.trim()}>Send answer</Button>{dismiss}</div>
       </form>}
     </> : <>
@@ -81,7 +81,7 @@ function ScorePlot({ values, metric, xMetric, yLimit, xLimit }) {
   const [point, setPoint] = useState(null);
   const isTradeoff = Boolean(xMetric);
   const published = values.filter((point) => point.y !== undefined && point.x !== undefined);
-  if (!published.length) return <p>No matching measurements.</p>;
+  if (!published.length) return <p>{isTradeoff ? "No implementations have measurements for both metrics." : "No measurements for this metric yet."}</p>;
   const range = (values) => [Math.min(...values), Math.max(...values)];
   const [xmin, xmax] = range([...published.map((p) => p.x), ...(xLimit === undefined ? [] : [xLimit])]);
   const [ymin, ymax] = range([...published.flatMap((p) => [p.min ?? p.y, p.max ?? p.y]), ...(yLimit === undefined ? [] : [yLimit])]);
@@ -181,7 +181,7 @@ function Cases({ run, candidates, api }) {
     {keys.length > 0 && <Label>Show<NativeSelect value={filter} onChange={(event) => setFilter(event.target.value)}>
       <NativeSelectOption>All cases</NativeSelectOption><NativeSelectOption>Improvements</NativeSelectOption><NativeSelectOption>Regressions</NativeSelectOption>
     </NativeSelect></Label>}
-    {!filtered.length && <p>{filter === "All cases" ? "No case samples available." : `No ${filter.toLowerCase()} in the loaded results.`}</p>}
+    {!filtered.length && <p>{filter === "All cases" ? "No case samples in the loaded results." : `No ${filter.toLowerCase()} in the loaded results.`}</p>}
     {filtered.length > 0 && <div className="table-scroll" tabIndex={0} role="region" aria-label="Case comparison">
       <Table><TableHeader><TableRow><TableHead scope="col">Case</TableHead>{reports.map(([c]) => <TableHead scope="col" key={c.id}>{title(c)}</TableHead>)}</TableRow></TableHeader>
         <TableBody>{filtered.map(({ name, cells }) => <TableRow key={name}><TableHead scope="row">{name}</TableHead>{cells.map((samples, i) =>
@@ -190,7 +190,7 @@ function Cases({ run, candidates, api }) {
                 {s.observed && <p>{s.observed}</p>}{s.error && <p>{s.error}</p>}
                 {s.expected != null && <div><strong>Expected</strong><Fields value={s.expected} /></div>}
                 {Object.entries(s.values || {}).map(([metric, value]) => <p key={metric}>{metric} · {number(value)}</p>)}</div>)}
-            </Disclosure> : "Missing"}</TableCell>)}</TableRow>)}</TableBody></Table>
+            </Disclosure> : "No samples"}</TableCell>)}</TableRow>)}</TableBody></Table>
     </div>}
   </section></Card>;
 }
@@ -220,10 +220,10 @@ function ProjectRecords({ kind, run, api, openRun, onClose }) {
   }, [api, run.id, kind, cases, request]);
 
   return <Dialog title={cases ? "Project eval cases" : "Project run history"} onClose={onClose}>
-    {loading && <Loading>{cases ? "Loading cases…" : "Loading history…"}</Loading>}
+    {loading && <Loading>{cases ? "Loading cases…" : "Loading project runs…"}</Loading>}
     {error && <><p role="alert" className="notice error">{error}</p>
-      <Button variant="outline" onClick={() => setRequest({ before: request.before })}>{cases ? "Reload cases" : "Reload history"}</Button></>}
-    {cases && !loading && !error && !entries.length && <p>No saved cases for this project.</p>}
+      <Button variant="outline" onClick={() => setRequest({ before: request.before })}>{cases ? "Reload cases" : "Reload project runs"}</Button></>}
+    {cases && !loading && !error && !entries.length && <p>This project has no saved evaluation cases.</p>}
     {cases ? entries.map(entry => <article className="row" key={entry.cursor}><strong>{entry.scenario}</strong>
       <p>Expected · {entry.expected}</p><Markdown>{entry.why}</Markdown><small>{entry.active ? "Active in this suite" : entry.state} · Revision {entry.revision} · {entry.author}</small></article>) :
       <ul>{entries.map(entry => <li key={entry.id}><Button variant="outline" disabled={entry.id === run.id}
@@ -289,8 +289,8 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
       <Button variant="ghost" onClick={() => setDetail("decision")}>View decision details</Button>
       {detail === "decision" && <ImplementationDetails candidate={winner} decision={selected} {...{run, rule, explain}} onClose={() => setDetail("")} />}
     </div>}
-    {run.observer_error && <div role="status"><p>{run.observer_error}</p><Button variant="outline" disabled={busy} onClick={() => act({ kind: "retry-coordinator" })}>Retry coordinator</Button></div>}
-    {run.combination && <div role="status"><p>Waiting for the coordinator to plan the combination.</p>
+    {run.observer_error && <div role="status"><p>{run.observer_error}</p><Button variant="outline" disabled={busy} onClick={() => act({ kind: "retry-coordinator" })}>Retry coordinator review</Button></div>}
+    {run.combination && <div role="status"><p>Waiting for the coordinator’s plan to combine the implementations.</p>
       <Button variant="outline" disabled={busy} onClick={() => act({ kind: "cancel-combination" })}>Cancel request</Button></div>}
     {rounds(run).length > 1 && <Label>Round<NativeSelect value={visibleRound} onChange={(event) => { changeRoute({round:event.target.value,policy:null,candidate:null}); setMode(""); }}>{rounds(run).map((r) => <NativeSelectOption key={r}>{r}</NativeSelectOption>)}</NativeSelect></Label>}
     {candidates.length > 0 ? <>
@@ -303,7 +303,7 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
       </NativeSelect></Label>}
       <Charts {...{ run, rule }} candidates={visibleCandidates} policy={latestPolicy} />
       {inspectedCandidate && <ImplementationDetails candidate={inspectedCandidate} {...{run, rule, explain}} onClose={() => setInspected("")} />}
-    </> : <p>Measurements appear as candidates finish.</p>}
+    </> : <p>No results yet for this round and set of checks.</p>}
     <div className="actions">
       {canDecide && <Button variant="outline" disabled={busy} onClick={() => act({ kind: "keep-baseline" })}>Keep current version</Button>}
       {canDecide && winner?.eligible && !winner.baseline && ["selected", "recommended"].includes(selected?.state) && (!run.input.delivery || run.input.delivery === "review" || run.held || !run.repo.Target) &&
@@ -330,7 +330,7 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
     {mode === "next" && <form className="answer" onSubmit={(event) => {
       event.preventDefault(); act({ kind: "new-round", text: goal }).then((ok) => { if (ok) setMode(""); });
     }}>
-      <Label>What should the swarm try next?<Textarea required value={goal} onChange={(event) => setGoal(event.target.value)} /></Label>
+      <Label>What should the team test next?<Textarea required value={goal} onChange={(event) => setGoal(event.target.value)} /></Label>
       <Button variant="default" className="primary" disabled={busy || !goal.trim()}>Start round</Button>
     </form>}
     {mode === "combine" || mode === "blind" ? <form className="answer" onSubmit={(event) => {
@@ -340,12 +340,12 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
       <Label>Start from<NativeSelect required value={base} disabled={run.state === "landed"} onChange={(event) => {
         setBase(event.target.value); setDonors(donors.filter((d) => d !== event.target.value));
       }}><NativeSelectOption value="">Choose implementation</NativeSelectOption>{(mode === "blind" ? previewable : implemented).map((c) => <NativeSelectOption key={c.id} value={c.id}>{title(c)}</NativeSelectOption>)}</NativeSelect></Label>
-      <fieldset><legend>{mode === "combine" ? "Take aspects from" : "Compare against"}</legend>
+      <fieldset><legend>{mode === "combine" ? "Reuse parts from" : "Compare against"}</legend>
         {(mode === "blind" ? previewable : implemented).filter((c) => c.id !== base).map((c) => <Label key={c.id} className="checkbox">
           <Input type={mode === "combine" ? "checkbox" : "radio"} name="donors" checked={donors.includes(c.id)} onChange={(event) =>
             setDonors(mode === "blind" ? [c.id] : event.target.checked ? [...donors, c.id] : donors.filter((id) => id !== c.id))} />{title(c)}</Label>)}
       </fieldset>
-      {mode === "combine" && <Label>What should carry over?<Textarea required value={goal} onChange={(event) => setGoal(event.target.value)} /></Label>}
+      {mode === "combine" && <Label>What should the coordinator keep or change?<Textarea required value={goal} onChange={(event) => setGoal(event.target.value)} /></Label>}
       <Button variant="default" className="primary" disabled={busy || !base || !donors.length || mode === "combine" && !goal.trim()}>{mode === "combine" ? "Build combination" : "Start review"}</Button>
       <Button variant="outline" type="button" onClick={() => setMode("")}>Cancel</Button>
     </form> : null}
@@ -372,6 +372,7 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
       <Button variant="outline" onClick={() => { setDetail("history"); }}>Project run history</Button>
     </div></Disclosure>
     {detail === "suite" && <Dialog title="Eval suite" onClose={() => setDetail("")}>
+      {evalRunning && <p>Wait for the current evaluation to finish before saving changes.</p>}
       <RecipeEditor key={run.policy} recipe={run.suite_proposal || run.input.recipe || {}} label="Suite" submitLabel="Save suite"
         busy={busy || !canUpdateSuite}
         onSave={async (recipe) => { const ok = await act({ kind: "update-suite", recipe }); if (ok) setDetail(""); return ok; }} />
@@ -382,7 +383,7 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
       event.preventDefault(); act({ kind: "feedback", text: feedback, candidate: winner?.id, task: rollout ? "rollout" : "" })
         .then((ok) => { if (ok) { setFeedback(""); setDetail(""); } });
     }}>
-      <p>Share a missed case or a rollout observation for the next evaluation.</p>
+      <p>Describe a case the checks missed or a result you saw after rollout.</p>
       <Label>Feedback for the coordinator<Textarea value={feedback} onChange={(event) => setFeedback(event.target.value)} /></Label>
       <Label className="checkbox"><Checkbox checked={rollout} onCheckedChange={setRollout} />From a live rollout</Label>
       <Button variant="outline" disabled={!feedback.trim() || busy}>Send feedback</Button>

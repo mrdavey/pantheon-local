@@ -16,20 +16,24 @@ import { ModelPicker } from "./model-picker";
 const agents = {
   codex: {
     name: "Codex",
+    icon: "codex",
     docs: "https://developers.openai.com/codex/cli/",
     command: "codex login",
   },
   claude: {
     name: "Claude Code",
+    icon: "claudecode",
     docs: "https://code.claude.com/docs/en/quickstart",
     command: "claude auth login",
   },
   hermes: {
     name: "Hermes",
+    icon: "hermesagent",
     docs: "https://hermes-agent.nousresearch.com/docs/getting-started/quickstart",
   },
   antigravity: {
     name: "Antigravity",
+    icon: "antigravity",
     docs: "https://antigravity.google/docs/cli-getting-started",
     command: "agy",
   },
@@ -37,7 +41,7 @@ const agents = {
 
 const labels = {
   connected: "Signed in", installed: "Installed", missing: "Install required",
-  "sign-in": "Sign in required", "sign-in-unknown": "Sign-in unverified", invalid: "Invalid profile",
+  "sign-in": "Sign in required", "sign-in-unknown": "Couldn’t verify sign-in", invalid: "Invalid profile",
 };
 
 const usableStates = ["connected", "installed", "sign-in-unknown"];
@@ -55,14 +59,14 @@ export function availableNames(report) {
 }
 
 export function runModel(profile) {
-  return { model:profile?.model || profile?.detected?.model || profile?.detected?.label || "Harness default",
+  return { model:profile?.model || profile?.detected?.model || profile?.detected?.label || "Agent default",
     effort:profile?.effort || profile?.detected?.effort || "Default effort" };
 }
 
 function modelHint(profile) {
   switch (profile?.kind) {
-    case "codex": return "Use /model in Codex to check or change the default model and reasoning level.";
-    case "claude": return "Use /model and /effort in Claude Code to check or change the defaults.";
+    case "codex": return "Set the default model and reasoning level with /model in Codex.";
+    case "claude": return "Set the defaults with /model and /effort in Claude Code.";
     case "hermes": return "Choose the model and reasoning level in your Hermes profile.";
     case "antigravity": return "Choose the model in Antigravity.";
     default: return "This adapter controls its model and reasoning settings.";
@@ -131,14 +135,14 @@ export function ModelSettingsForm({ api, name, profile, save, onClose, agentOnly
         : <Label>Model ID<Input readOnly value={detected.model || ""} placeholder="Not reported by this agent" /></Label>}
       {detected.alias && !modelChanged && <p>Claude Code resolves this alias when a session starts.</p>}
       {passesModel && <Label>Thinking effort<NativeSelect {...editable("effort")}>
-        <NativeSelectOption value="">Harness default{detected.effort ? ` · ${detected.effort}` : ""}</NativeSelectOption>
+        <NativeSelectOption value="">Agent default{detected.effort ? ` · ${detected.effort}` : ""}</NativeSelectOption>
         {(profile.kind === "codex" ? (!modelChanged && detected.efforts?.length ? detected.efforts : ["low","medium","high","xhigh","max","ultra"]) : ["low","medium","high","xhigh","max"]).map(level => <NativeSelectOption key={level}>{level}</NativeSelectOption>)}
       </NativeSelect></Label>}
       <p>{modelHint(profile)}</p>
       {!agentOnly && <><h3>Benchmark routing</h3>
       {!Object.keys(draft).length && (detected.routing?.source
         ? <p className="model-provenance">Matched {detected.routing.source}.</p>
-        : <p className="model-provenance">No matching local benchmark result.</p>)}
+        : <p className="model-provenance">No local benchmark matches this model.</p>)}
       <Label>Model name on the benchmark<Input {...editable("benchmark_model")} placeholder="Benchmark model name" /></Label>
       <div className="options">
         <Label>Agent name on the benchmark<Input {...editable("benchmark_agent")} placeholder="Benchmark agent name" /></Label>
@@ -192,25 +196,26 @@ export function AgentSetup({ api, report, checking, error, refresh, saveModel, o
     <header className="page-heading"><h1 tabIndex={-1}>Agent setup</h1>{refreshButton}</header>
     {modal !== "new" && notices}
     {report && <>
-      {!report.git && <p className="notice" role="alert">Git is required. <a href="https://git-scm.com/install/" target="_blank" rel="noreferrer">Install Git</a> and check again.</p>}
+      {!report.git && <p className="notice" role="alert"><a href="https://git-scm.com/install/" target="_blank" rel="noreferrer">Install Git</a> to use Pantheon, then check again.</p>}
       <Card asChild><section className="form-card configured">
-        <h2>Your configured agents</h2>
+        <h2>Available agents</h2>
         {available.length ? <ul className="setup-list">{available.map((name) => {
           const profile = profiles[name];
           const label = profileLabel(name, profile);
           const state = report.profiles[name].state;
+          const icon = agents[profile.kind]?.icon;
           return <li className="configured-row" key={name}>
-            <div><span className="agent-mark" aria-hidden="true"><Bot/></span><strong>{label}</strong><Badge asChild variant="outline"><small className={"state " + (state === "connected" ? "passed" : "")}>{labels[state]}</small></Badge></div>
+            <div><span className="agent-mark" aria-hidden="true">{icon ? <img src={`/agents/${icon}.svg`} alt=""/> : <Bot/>}</span><strong>{label}</strong><Badge asChild variant="outline"><small className={"state " + (state === "connected" ? "passed" : "")}>{labels[state]}</small></Badge></div>
             <div className="agent-actions">
               <Button variant="outline" type="button" aria-label={`Settings for ${label}`} onClick={() => setModal({ name })} title="Model settings"><Settings2 aria-hidden="true"/><span>Settings</span></Button>
               <Button variant="outline" type="button" aria-label={`Use ${label}`} disabled={checking || !report.git} onClick={() => onContinue(name, report.setup)}>Use<ArrowRight aria-hidden="true"/></Button>
             </div>
           </li>;
-        })}</ul> : <p>No agents configured yet.</p>}
-        <Button variant="outline" type="button" className={available.length ? "add-agent" : "add-agent primary"} onClick={() => setModal("new")}><Plus aria-hidden="true"/>Set up new agent</Button>
+        })}</ul> : <p>Connect a coding agent to start your first run.</p>}
+        <Button variant="outline" type="button" className={available.length ? "add-agent" : "add-agent primary"} onClick={() => setModal("new")}><Plus aria-hidden="true"/>Set up an agent</Button>
       </section></Card>
     </>}
-    {modal === "new" && <Dialog title="Set up new agent" onClose={() => setModal(null)}>
+    {modal === "new" && <Dialog title="Set up an agent" onClose={() => setModal(null)}>
       {others.length ? <ul className="setup-list">{others.map((name) => {
         const profile = profiles[name];
         const state = report.profiles[name]?.state;
@@ -219,10 +224,10 @@ export function AgentSetup({ api, report, checking, error, refresh, saveModel, o
           <strong>{profileLabel(name, profile)}</strong>
           {state === "missing" && info ? <a href={info.docs} target="_blank" rel="noreferrer">Install {info.name}</a>
             : state === "sign-in" && info?.command ? <><span>{labels[state]}</span><SetupCommand command={info.command} /></>
-            : <p>Check the executable in <code>profiles.json</code>.</p>}
+            : <p>Check the path to this agent in <code>profiles.json</code>.</p>}
         </li>;
-      })}</ul> : <p>All known profiles are configured. Add a profile in Hermes Desktop or <code>profiles.json</code> to connect another.</p>}
-      <Button asChild variant="link"><a href="https://github.com/mrdavey/pantheon-local/issues/new?template=agent_integration.yml" target="_blank" rel="noreferrer">Request new agent integration ↗</a></Button>
+      })}</ul> : <p>To connect another agent, add a profile in Hermes Desktop or <code>profiles.json</code>.</p>}
+      <Button asChild variant="link"><a href="https://github.com/mrdavey/pantheon-local/issues/new?template=agent_integration.yml" target="_blank" rel="noreferrer">Request support for another agent ↗</a></Button>
       {notices}
       <div className="dialog-footer">{refreshButton}<Button variant="outline" type="button" className="primary" onClick={() => setModal(null)}>Done</Button></div>
     </Dialog>}

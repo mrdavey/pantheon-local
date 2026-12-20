@@ -86,7 +86,7 @@ function SwitcherDialog({ runs, current, views, openPage, close }) {
           <Icon aria-hidden="true"/><span>{label}</span>{detail && <small>{detail}</small>}
         </div>)}
     </div>
-    {!active && <p role="status">No matching runs or views.</p>}
+    {!active && <p role="status">No matches. Try a run name, project or view.</p>}
     <footer><ArrowUp/><ArrowDown/> Navigate <CornerDownLeft/> Open <kbd>Esc</kbd> Close</footer>
   </Dialog>;
 }

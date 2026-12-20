@@ -123,7 +123,7 @@ export function TurnLog({ api, path, running, view, child, onRead, unavailable =
       {current?.reasoning_tokens != null && <span>{tokenFormat.format(current.reasoning_tokens)} reasoning tokens</span>}
     </div>
     {error && <p role="alert">{error} <Button variant="outline" onClick={() => setRetry(n => n + 1)}>Try again</Button></p>}
-    {!current && !error && <Loading>Loading log…</Loading>}
+    {!current && !error && <Loading>Loading turn log…</Loading>}
     <div className="log-messages" ref={viewport} tabIndex={0} role="region" aria-label="Log messages"
       onFocusCapture={anchor} onPointerDownCapture={anchor} onClick={event => {
         if (!event.target.closest("a,button,input") && !window.getSelection()?.toString()) {
@@ -132,7 +132,7 @@ export function TurnLog({ api, path, running, view, child, onRead, unavailable =
       }} onScroll={e => {
         if (following && e.currentTarget.scrollTop > 80) { reading.current = true; setSelected(value => value ?? "scroll"); onRead?.(); }
       }}>
-      {current && !current.entries.length && !unavailable && <p>This turn has no log output yet.</p>}
+      {current && !current.entries.length && !unavailable && <p>No output recorded for this turn.</p>}
       {current?.entries.map(record => {
         if (view === "raw") return <article className="log-event raw-log-line" key={record.id} data-record={record.id} aria-current={selected === String(record.id) || undefined} tabIndex={0}>
           <LogTime at={record.at} now={now} /><pre>{record.line}</pre>

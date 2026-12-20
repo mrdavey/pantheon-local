@@ -41,7 +41,7 @@ For a built-in adapter, wire the harness into [profile validation and process di
 
 ## Request an integration
 
-In **Agent setup → Set up new agent**, choose **Request new agent integration** to open the [GitHub issue form](https://github.com/mrdavey/pantheon-local/issues/new?template=agent_integration.yml). Enter the agent name and what you would use it for. A link to its website or docs is optional.
+In **Agent setup → Set up an agent**, choose **Request support for another agent** to open the [GitHub issue form](https://github.com/mrdavey/pantheon-local/issues/new?template=agent_integration.yml). Enter the agent name and what you would use it for. A link to its website or docs is optional.
 
 ## Submit an adapter
 

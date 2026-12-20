@@ -173,7 +173,7 @@ function useMessageHistory({ api, path, mailbox, revision, connected, selected }
         messages: combinedMessages(earlier, pending ? [] : result.messages, ...receipts.map(page => page.messages)),
       });
     } catch (problem) {
-      if (!signal.aborted) setInitialError(problem.status === 404 && selected ? "Message unavailable." : problem.message);
+      if (!signal.aborted) setInitialError(problem.status === 404 && selected ? "This message is unavailable." : problem.message);
     }
   }, [api, path, mailbox, selected, replace]);
   const retry = useRunRefresh(read, `${revision}:${connected}`);
@@ -291,7 +291,7 @@ function Timeline({ path, mailbox, api, revision, connected, run, route, onOpen 
   let previousDate = "";
   return <div className="mail-timeline">
     <Filters {...{run, route, participants}} />
-    <HistoryBody history={history} label="Message timeline" empty={filtered ? "No messages match these filters." : "No agent messages yet."}>
+    <HistoryBody history={history} label="Message timeline" empty={filtered ? "No messages match these filters. Clear a filter to broaden your search." : "No agent messages yet."}>
       <ol className="mail-list">
         {[...messages].reverse().map(item => {
           const date = timestamp(item.at);
@@ -314,7 +314,7 @@ function ConnectionMap({ api, run, connected, onOpen, selected }) {
   );
   return <section aria-label="Message map" className="mail-map">
     {error && <p role="alert">{error} <Button variant="outline" onClick={retry}>Try again</Button></p>}
-    {!edges && !error && <Loading>Loading connections…</Loading>}
+    {!edges && !error && <Loading>Loading message map…</Loading>}
     {edges?.length === 0 && <p>No agent messages yet.</p>}
     {[...(edges || [])].sort((a,b) => b.count-a.count).map(({sender,recipient,sender_name:from,recipient_name:to,count}) =>
       <RouteLink key={JSON.stringify([sender,recipient])} className="mail-edge" replace={selected} values={{agentA:sender,agentB:recipient,message:null}} onNavigate={onOpen}

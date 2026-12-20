@@ -187,15 +187,15 @@ export default function RunAgents({ run, route, api, openMilestone, openMessages
                 onClick={() => changeRoute({agentView: "raw", agentTurn: turn.id})}>Raw log</Button>
             </div>
           </div>
-          {selected.child && !selected.child.transcript && <p className="agent-empty">Transcript unavailable.</p>}
+          {selected.child && !selected.child.transcript && <p className="agent-empty">No transcript available for this subagent.</p>}
           <TurnLog key={`${turn.id}:${selected.child?.id || ""}:${view}`} {...{api, view}}
             onRead={() => { if (!route.agentTurn) changeRoute({agentTurn:turn.id}, {replace:true}); }}
             unavailable={Boolean(selected.child && !selected.child.transcript)} child={selected.child?.id} path={`/runs/${run.id}/turns/${turn.id}/log`}
             running={turn.state === "running"} />
-        </> : <p className="agent-empty">No turns yet.</p>}
+        </> : <p className="agent-empty">This agent hasn’t started a turn.</p>}
       </> : <>
         <p className="agent-empty">
-          {route.agent ? (error ? "Could not load this agent." : native ? "This agent is unavailable." : "Loading agent…") : "Select an agent to view its output."}
+          {route.agent ? (error ? "Couldn’t load this agent." : native ? "This agent is unavailable. Select another agent to view its output." : "Loading agent…") : "Select an agent to view its output."}
         </p>
         {route.agent && error && <Button className="agent-back" variant="outline" onClick={retry}>Try again</Button>}
       </>}

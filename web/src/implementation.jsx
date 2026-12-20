@@ -79,11 +79,12 @@ export function ExperimentHelp() {
     <Button variant="outline" className="help-icon" aria-label="Help with experiment actions" title="Help with experiment actions" onClick={() => setOpen(true)}>?</Button>
     {open && <Dialog title="Experiment actions" placement="right" className="work-detail-dialog" onClose={() => setOpen(false)}>
       <dl className="experiment-glossary">
-        <div><dt>Combine aspects or improve this version</dt><dd>Keep useful parts of different implementations. After landing, start from the version on your branch.</dd></div>
-        <div><dt>Start another round</dt><dd>Give the coordinator a new goal to test against the current result.</dd></div>
-        <div><dt>Eval suite</dt><dd>Review or revise the checks and measurements used to judge implementations.</dd></div>
-        <div><dt>Compare case results</dt><dd>Inspect individual samples when scores differ or a check fails.</dd></div>
-        <div><dt>Feedback</dt><dd>Tell the coordinator about a missed edge case or a result you saw after rollout.</dd></div>
+        <div><dt>Combine aspects</dt><dd>Choose a starting implementation and tell the coordinator what to reuse from others.</dd></div>
+        <div><dt>Improve this version</dt><dd>Start from the landed version and tell the coordinator what to reuse from earlier implementations.</dd></div>
+        <div><dt>Start another round</dt><dd>Set a new goal and use the current result as the baseline.</dd></div>
+        <div><dt>Eval suite</dt><dd>See which checks must pass and how the run ranks implementations.</dd></div>
+        <div><dt>Compare case results</dt><dd>Compare pass rates and inspect what each implementation returned.</dd></div>
+        <div><dt>Give feedback</dt><dd>Report a missing case or share what happened after rollout.</dd></div>
       </dl>
     </Dialog>}
   </div>;

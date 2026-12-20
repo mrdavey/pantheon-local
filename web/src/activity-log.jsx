@@ -75,7 +75,7 @@ export function ActivityLog({ run, api, explain, route, milestone }) {
 
         {result && (
           <span>
-            {result.total} {result.total === 1 ? "activity" : "activities"}
+            {result.total} {result.total === 1 ? "event" : "events"}
           </span>
         )}
       </header>
@@ -158,7 +158,7 @@ export function ActivityLog({ run, api, explain, route, milestone }) {
         ) : (
           <p className="activity-empty">
             <ListFilter aria-hidden="true" />
-            {milestone ? "No activity for this milestone yet." : turns.length ? "No matching activity." : "Activity appears when the first turn starts."}
+            {milestone ? "No activity for this milestone yet." : turns.length ? "No activity matches these filters." : "Activity appears when the first turn starts."}
           </p>
         ))}
       {result && (!milestone || result.pages > 1) && (
@@ -204,7 +204,7 @@ export function ActivityLog({ run, api, explain, route, milestone }) {
             {report.task && <p><code>{report.task}</code></p>}
             {report.decision && <><h3>Recovery decision</h3><p className="recovery-decision">{report.decision}</p></>}
             {report.evidence && <Disclosure title="Evidence"><Fields value={report.evidence}/></Disclosure>}
-            {report.source && <Button variant="outline" onClick={() => select({id:report.source})}>Open source log</Button>}
+            {report.source && <Button variant="outline" onClick={() => select({id:report.source})}>Open original log</Button>}
             {report.review_turn && <Button variant="outline" onClick={() => select({id:report.review_turn})}>Open coordinator review</Button>}
           </section> : <TurnLog
             key={selected.id}

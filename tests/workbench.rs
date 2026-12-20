@@ -173,6 +173,33 @@ fn requires_link(h: &Harness) -> Result<()> {
             vec![]
         )? == true
     );
+    let url = h.svc.info["url"].as_str().context("service URL")?;
+    let public = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/public");
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    for (path, mime) in [
+        ("fonts/newsreader.woff2", "font/woff2"),
+        ("fonts/newsreader-italic.woff2", "font/woff2"),
+        ("fonts/Newsreader-OFL.txt", "text/plain; charset=utf-8"),
+        ("temple.webp", "image/webp"),
+    ] {
+        let response = client
+            .get(format!("{url}/{path}"))
+            .send()?
+            .error_for_status()?;
+        assert_eq!(response.headers()["content-type"], mime, "{path}");
+        assert_eq!(
+            response.headers()["x-content-type-options"],
+            "nosniff",
+            "{path}"
+        );
+        ensure!(
+            response.bytes()?.as_ref() == fs::read(public.join(path))?.as_slice(),
+            "{path} differs from the source asset"
+        );
+    }
     h.goto()?;
     h.b.role("heading", "Agent setup").visible()
 }
@@ -187,7 +214,7 @@ fn color_and_keyboard(h: &Harness) -> Result<()> {
     if !h.mobile {
         ensure!(h.b.eval("const centers = ['.local-indicator','.appearance select'].map(s => {const r=document.querySelector(s).getBoundingClientRect();return r.y+r.height/2}); return Math.max(...centers)-Math.min(...centers) <= 1",vec![])? == true, "header controls have different centerlines");
     }
-    h.button("Set up new agent").visible()?;
+    h.button("Set up an agent").visible()?;
     h.capture("setup")?;
     h.b.label("Appearance").select("system")?;
     for scheme in ["dark", "light"] {
@@ -219,8 +246,8 @@ fn failures(h: &Harness) -> Result<()> {
     h.b.role("heading", "Agent setup").visible()?;
     h.proxy.inject(Once::MissingGit);
     h.click("Check again")?;
-    h.b.role("alert", "").contains("Git is required")?;
-    h.b.text("Sign-in unverified").visible()?;
+    h.b.role("alert", "").contains("Install Git")?;
+    h.b.text("Couldn’t verify sign-in").visible()?;
     h.button("Use first").enabled(false)?;
     if h.mobile {
         h.button("Check again").tap()?;
@@ -241,7 +268,7 @@ fn failures(h: &Harness) -> Result<()> {
     h.proxy.inject(Once::DestinationsSuccess);
     h.click("Reload destinations")?;
     h.b.role("combobox", "Destination").select("test-staging")?;
-    h.b.text("The tested commit can land and deploy to this destination automatically.")
+    h.b.text("After checks pass, Pantheon can merge the commit and deploy it here automatically.")
         .visible()?;
     h.no_overflow()
 }
@@ -263,7 +290,7 @@ fn desktop_profile_roles(h: &Harness) -> Result<()> {
     h.b.label("Minimum agents").absent()?;
     h.b.text("3. Hermes · desktop-work").visible()?;
     h.click("Add agent")?;
-    h.b.label("Harness").select("hermes-desktop-work")?;
+    h.b.label("Agent profile").select("hermes-desktop-work")?;
     let model = h.b.role("combobox", "Model ID");
     model.focus()?;
     h.b.role("option", "fixture-5.10").visible()?;
@@ -278,7 +305,7 @@ fn desktop_profile_roles(h: &Harness) -> Result<()> {
     h.b.key("\u{e00c}")?;
     h.b.role("dialog", "Add agent").visible()?;
     h.b.label("Thinking effort").select("high")?;
-    h.click("Add to pool")?;
+    h.click("Add worker")?;
     h.click("Settings for worker 4")?;
     h.b.label("Model ID").value("local-model-two")?;
     h.b.label("Thinking effort").select("low")?;
@@ -299,8 +326,7 @@ fn desktop_profile_roles(h: &Harness) -> Result<()> {
     let project = h.repo("worker-pool")?;
     h.b.label("Project folder")
         .fill(project.to_str().unwrap())?;
-    h.b.label("What do you want to build?")
-        .fill("Add quote export")?;
+    h.b.label("Run brief").fill("Add quote export")?;
     h.click("Start run")?;
     let run = until("worker pool saved", || {
         Ok(h.svc
@@ -339,10 +365,24 @@ fn run_form(h: &Harness) -> Result<()> {
     until("folder name visible at the end of a long path", || {
         Ok((h.b.eval("const el=document.querySelector('#project-folder');return el.scrollWidth-el.clientWidth-el.scrollLeft <= 1",vec![])? == true).then_some(()))
     })?;
+    h.no_overflow()?;
+    ensure!(
+        h.b.eval(
+            r#"return document.fonts.ready.then(() => {
+                const title = document.querySelector("main h1");
+                const brief = document.getElementById("run-goal").getBoundingClientRect();
+                return title.scrollWidth <= title.clientWidth
+                    && title.getBoundingClientRect().bottom <= brief.top
+                    && brief.top < innerHeight;
+            })"#,
+            vec![]
+        )? == true,
+        "the heading must fit above the visible run brief"
+    );
     h.capture("composer")?;
     h.click("Team")?;
     h.click("Add agent")?;
-    h.b.label("Harness").visible()?;
+    h.b.label("Agent profile").visible()?;
     h.b.key("\u{e00c}")?;
     h.b.xpath("//select[@aria-label='Coordinator']/option[@value='claude' or @value='codex']")
         .absent()?;
@@ -387,25 +427,28 @@ fn export(h: &Harness) -> Result<()> {
     git(&project, &["commit", "-m", "Add project guide"])?;
     let p = project.to_str().unwrap();
     let b = &h.b;
-    // A slow fixture launch can exhaust the sign-in probe's two seconds.
-    // Exercise the same recovery as a user, then require the exact status.
+    // Each local sign-in probe has two seconds. On a busy machine, retry
+    // unverified probes through the UI within the usual browser deadline.
     let recheck_unverified = || -> Result<()> {
-        if b.xpath("//body")
-            .text_content()?
-            .contains("Sign-in unverified")
-        {
-            h.click("Check again")?;
+        until("agent sign-in check to complete", || {
             h.button("Use first").enabled(true)?;
-        }
-        Ok(())
+            if b.xpath("//body")
+                .text_content()?
+                .contains("Couldn’t verify sign-in")
+            {
+                h.click("Check again")?;
+                return Ok(None);
+            }
+            Ok(Some(()))
+        })
     };
     h.goto()?;
     b.role("heading", "Agent setup").visible()?;
-    b.role("heading", "Your configured agents").visible()?;
+    b.role("heading", "Available agents").visible()?;
     recheck_unverified()?;
-    h.click("Set up new agent")?;
+    h.click("Set up an agent")?;
     b.text("Sign in required").visible()?;
-    let request = b.role("link", "Request new agent integration ↗");
+    let request = b.role("link", "Request support for another agent ↗");
     ensure!(
         request.attr("href")?.as_str()
             == Some(
@@ -427,7 +470,7 @@ fn export(h: &Harness) -> Result<()> {
     b.text("Saved for new runs.").visible()?;
     h.click("Close dialog")?;
     h.click("Use first")?;
-    b.role("heading", "Start a run").focused()?;
+    b.role("heading", "What should we build?").focused()?;
     h.click("Team")?;
     b.label("Coordinator").value("first")?;
     b.text("1. first").visible()?;
@@ -435,7 +478,7 @@ fn export(h: &Harness) -> Result<()> {
     h.click("Done")?;
     h.button("Needs you").focus()?;
     b.key("\u{e004}")?;
-    b.label("What do you want to build?").focused()?;
+    b.label("Run brief").focused()?;
     h.proxy.inject(Once::FolderSelected);
     h.click("Browse…")?;
     b.label("Project folder")
@@ -446,13 +489,11 @@ fn export(h: &Harness) -> Result<()> {
     b.label("Project folder")
         .value("/tmp/Project With Spaces")?;
     b.label("Project folder").fill(p)?;
-    b.label("What do you want to build?")
-        .fill("Add quote export")?;
+    b.label("Run brief").fill("Add quote export")?;
     h.click("Agent setup")?;
     h.click("Runs")?;
     b.label("Project folder").value(p)?;
-    b.label("What do you want to build?")
-        .value("Add quote export")?;
+    b.label("Run brief").value("Add quote export")?;
     h.click("Team")?;
     b.label("Coordinator").select("first")?;
     for _ in 0..3 {
@@ -460,10 +501,10 @@ fn export(h: &Harness) -> Result<()> {
     }
     for (index, worker) in ["writer", "second"].into_iter().enumerate() {
         h.click("Add agent")?;
-        let harness = b.role("combobox", "Harness");
+        let harness = b.role("combobox", "Agent profile");
         harness.select(worker)?;
         harness.value(worker)?;
-        h.click("Add to pool")?;
+        h.click("Add worker")?;
         b.text(&format!("{}. {worker}", index + 1)).visible()?;
     }
     h.capture("worker-pool")?;
@@ -489,11 +530,11 @@ fn export(h: &Harness) -> Result<()> {
     suggestion.fill("")?;
     h.button("Use suggestion").enabled(false)?;
     suggestion.fill(advice.as_str().unwrap())?;
-    b.label("What do you want to build?").focus()?;
+    b.label("Run brief").focus()?;
     b.shortcut("\u{e007}")?;
     h.button("Use suggestion").enabled(true)?;
     h.click("Use suggestion")?;
-    b.label("What do you want to build?").focused()?;
+    b.label("Run brief").focused()?;
     b.eval(r#"const dt=new DataTransfer(); dt.items.add(new File(["brief evidence"],"scope.md",{type:"text/plain"}));
         document.querySelector('.goal-composer').dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}));"#, vec![])?;
     h.click("Remove scope.md")?;
@@ -502,7 +543,7 @@ fn export(h: &Harness) -> Result<()> {
     h.button("Remove scope.md").visible()?;
     b.text("Original brief").click()?;
     h.click("Restore original")?;
-    b.label("What do you want to build?").focus()?;
+    b.label("Run brief").focus()?;
     b.shortcut("\u{e007}")?;
     b.role("heading", "Quote export").visible()?;
     ensure!(h.button("Dashboard").attr("aria-pressed")? == "true");
@@ -626,7 +667,7 @@ fn export(h: &Harness) -> Result<()> {
     let candidate = b.xpath("//article[.//button[normalize-space(.)='Land on main']]");
     ensure!(b.eval("return [...document.querySelectorAll('.work-result .actions button')].every(el => parseFloat(getComputedStyle(el).paddingInlineStart) >= 16 && el.getBoundingClientRect().height >= 44)",vec![])? == true,"implementation action padding");
     candidate.xpath(".//button[.='View diff']").click()?;
-    b.label("Candidate diff").contains("timing.txt")?;
+    b.label("Implementation diff").contains("timing.txt")?;
     b.label("Changed file").select("timing.txt")?;
     b.label("Changes to timing.txt").contains("+")?;
     h.no_overflow()?;
@@ -675,13 +716,12 @@ fn export(h: &Harness) -> Result<()> {
     let source_url = b.url()?;
     h.click("Start new run")?;
     b.reload()?;
-    b.label("What do you want to build?").value("")?;
+    b.label("Run brief").value("")?;
     b.label("Project folder")
         .value(run[0]["working_folder"].as_str().unwrap())?;
     b.label("Target branch").value("main")?;
     h.no_overflow()?;
-    b.label("What do you want to build?")
-        .fill("Expand the export")?;
+    b.label("Run brief").fill("Expand the export")?;
     h.click("Start run")?;
     let next = until("feature follow-up", || {
         Ok(h.svc
@@ -773,7 +813,7 @@ fn compare(h: &Harness) -> Result<()> {
     h.click("Close dialog")?;
     h.click("Experiment")?;
     h.click("Help with experiment actions")?;
-    b.xpath("//*[@data-slot='dialog-content']//dt[.='Feedback']")
+    b.xpath("//*[@data-slot='dialog-content']//dt[.='Give feedback']")
         .visible()?;
     b.key("\u{e00c}")?;
     h.button("Help with experiment actions").focused()?;
@@ -788,7 +828,8 @@ fn compare(h: &Harness) -> Result<()> {
     b.text("latency must be at most 5 ms").visible()?;
     h.click("Close dialog")?;
     b.text("Project eval cases").click()?;
-    b.text("No saved cases for this project.").visible()?;
+    b.text("This project has no saved evaluation cases.")
+        .visible()?;
     b.key("\u{e00c}")?;
     h.button("Project eval cases").focused()?;
     let balanced = h.button("balanced, 7 relevance (hits)");
@@ -819,19 +860,17 @@ fn compare(h: &Harness) -> Result<()> {
     b.label("Feedback for the coordinator")
         .fill("Exact title lookup should survive.")?;
     h.click("Send feedback")?;
-    h.click("Open Needs you")?;
+    h.click("Review items")?;
     h.button("Show all projects").visible()?;
     b.role("heading", "Should this behavior be required?")
         .visible()?;
     h.click("Dismiss")?;
-    b.text("No open questions or blockers in your inbox.")
-        .visible()?;
+    b.text("No open questions or blockers.").visible()?;
     h.click("Show history")?;
     h.click("Restore to inbox")?;
     h.click("Yes")?;
     h.click("Send answer")?;
-    b.text("No open questions or blockers in your inbox.")
-        .visible()?;
+    b.text("No open questions or blockers.").visible()?;
     h.run_button("Measure approaches").click()?;
     h.click("Experiment")?;
     h.click("Evaluation tools")?;
@@ -870,7 +909,7 @@ fn compare(h: &Harness) -> Result<()> {
     h.click("Close dialog")?;
     h.click("Improve this version")?;
     b.role("checkbox", "fast").checked(true)?;
-    b.label("What should carry over?")
+    b.label("What should the coordinator keep or change?")
         .fill("Keep the faster formatter.")?;
     h.proxy.inject(Once::CombinationRace);
     h.click("Build combination")?;
@@ -968,8 +1007,7 @@ fn approve_host_checks(h: &Harness) -> Result<()> {
     h.no_overflow()?;
     fs::write(gate, "")?;
     h.b.key("\u{e007}")?;
-    h.b.text("No open questions or blockers in your inbox.")
-        .visible()?;
+    h.b.text("No open questions or blockers.").visible()?;
     h.svc.wait_state(&path, "landed")?;
     Ok(())
 }
@@ -1153,7 +1191,7 @@ fn blocked_milestone(h: &Harness) -> Result<()> {
     let details = h.b.label("Recovery details");
     details.contains("Cannot write Git metadata.")?;
     details
-        .xpath(".//button[normalize-space(.)='Open source log']")
+        .xpath(".//button[normalize-space(.)='Open original log']")
         .click()?;
     h.b.label("Turn log").visible()?;
     h.b.key("\u{e00c}")?;
@@ -1167,8 +1205,7 @@ fn blocked_milestone(h: &Harness) -> Result<()> {
     h.b.role("heading", "recover-export").visible()?;
     h.b.text("Cannot write Git metadata.").visible()?;
     h.click("Dismiss")?;
-    h.b.text("No open questions or blockers in your inbox.")
-        .visible()?;
+    h.b.text("No open questions or blockers.").visible()?;
     h.click("Show history")?;
     h.click("Restore to inbox")?;
     let state = h.svc.get(&path)?;
@@ -1326,7 +1363,7 @@ fn turn_activity(h: &Harness) -> Result<()> {
     h.b.label("View log for Create the run plan").focused()?;
     fs::write(log_file, "")?;
     h.b.label("View log for Create the run plan").click()?;
-    log.contains("This turn has no log output yet.")?;
+    log.contains("No output recorded for this turn.")?;
     h.click("Close dialog")?;
     h.b.label("View log for Create the run plan").focused()
 }
@@ -1522,7 +1559,8 @@ fn run_agents(h: &Harness) -> Result<()> {
     roster
         .xpath(".//button[contains(.,'Result-only delegate')]")
         .click()?;
-    h.b.text("Transcript unavailable.").visible()?;
+    h.b.text("No transcript available for this subagent.")
+        .visible()?;
     log.contains("Only the result was exposed.")?;
     h.svc
         .post(&path, &json!({"kind":"coordinator","text":"second"}))?;
@@ -1911,7 +1949,7 @@ fn run_dashboard(h: &Harness) -> Result<()> {
     ensure!(url.contains("tab=dashboard"));
     b.reload()?;
     b.xpath("//section[@aria-label='Agent messages']")
-        .contains("No agent messages yet.")?;
+        .contains("No messages between agents yet.")?;
     board.contains("first-coordinator")?;
     board.contains("Settled tokens")?;
     board.contains("Elapsed")?;
@@ -2077,7 +2115,7 @@ fn runs_navigation(h: &Harness) -> Result<()> {
         ensure!(h.b.eval("const t=document.querySelector('.runs-index table'); return t.offsetWidth <= t.parentElement.clientWidth && [...t.tBodies[0].rows[0].cells].every(c => c.getBoundingClientRect().right <= innerWidth)",vec![])? == true, "Run data requires horizontal scrolling");
     }
     h.click("New run")?;
-    h.b.role("heading", "Start a run").visible()?;
+    h.b.role("heading", "What should we build?").visible()?;
     h.b.eval("history.back()", vec![])?;
     h.b.label("All runs").visible()?;
     let titles = || {
@@ -2090,7 +2128,7 @@ fn runs_navigation(h: &Harness) -> Result<()> {
     h.button("Waiting").visible()?;
     ensure!(titles()? == json!(["Quote export"]));
     h.click("Landed")?;
-    h.b.text("No matching runs.").visible()?;
+    h.b.text("No runs match these filters.").visible()?;
     h.click("Clear filters")?;
     ensure!(titles()? == json!(["Build the team export", "Quote export"]));
     if h.mobile {
@@ -2151,7 +2189,7 @@ fn runs_navigation(h: &Harness) -> Result<()> {
     search.fill("paper-TRAIL")?;
     ensure!(titles()? == json!(["Quote export"]));
     status.select("stopped")?;
-    h.b.text("No matching runs.").visible()?;
+    h.b.text("No runs match these filters.").visible()?;
     h.button("Remove status filter Stopped").focus()?;
     h.b.key("\u{e007}")?;
     search.value("paper-TRAIL")?;
@@ -2254,7 +2292,7 @@ fn delete_from_settings(h: &Harness) -> Result<()> {
     h.b.role("link", "Download bytes.bin").visible()?;
     ensure!(h.b.role("link", "Download bytes.bin").attr("download")? == "bytes.bin");
     ensure!(h.svc.get(&format!("{path}/brief-attachments/2"))?["data"] == "AP8=");
-    h.b.text("Preview unavailable.").visible()?;
+    h.b.text("This file has no preview.").visible()?;
     ensure!(h.b.eval("return document.querySelector('.run-brief-dialog').clientWidth > document.querySelector('.run-settings-dialog').clientWidth", vec![])? == true);
     h.no_overflow()?;
     h.capture("run-settings")?;
@@ -2270,7 +2308,7 @@ fn delete_from_settings(h: &Harness) -> Result<()> {
     h.click("Run settings")?;
     h.click("Delete run")?;
     h.click("Delete permanently")?;
-    h.b.role("heading", "Start a run").visible()?;
+    h.b.role("heading", "What should we build?").visible()?;
     h.run_button("Quote export").absent()?;
     ensure!(h.svc.get(&path).is_err());
     ensure!(repo.join(".git").is_dir());
@@ -2417,7 +2455,7 @@ fn assignment_map(h: &Harness) -> Result<()> {
     h.click("Activity Log")?;
     b.label("Activity type").select("coordinator")?;
     b.label("Search activity").fill("nonexistent search")?;
-    b.text("No matching activity.").visible()?;
+    b.text("No activity matches these filters.").visible()?;
     h.click("Coordinator chat")?;
     let status = h.button("View activity log: Ready for your review");
     if h.mobile {
@@ -2473,13 +2511,13 @@ fn run_metrics(h: &Harness) -> Result<()> {
     };
     let loading_y = tabs_y()?;
     b.eval("window.releaseMetrics()", vec![])?;
-    h.button("Retry metrics").visible()?;
+    h.button("Reload usage").visible()?;
     h.loading_bar().absent()?;
     ensure!(
         loading_y == tabs_y()?,
         "Finishing a load moved the run navigation"
     );
-    h.click("Retry metrics")?;
+    h.click("Reload usage")?;
     let tokens = b.xpath("//dt[.='Tokens used']/following-sibling::dd");
     let active_agents = b.xpath("//dt[.='Agents working']/following-sibling::dd");
     active_agents.contains("0")?;
@@ -2508,7 +2546,8 @@ fn run_metrics(h: &Harness) -> Result<()> {
     b.role("combobox", "Agent").select("first-coordinator")?;
     b.role("combobox", "Time range").select("15")?;
     b.role("combobox", "Role").select("plan")?;
-    b.text("No usage in this selection.").visible()?;
+    b.text("No usage matches these filters and time range.")
+        .visible()?;
     b.role("combobox", "Role").select("chat")?;
     b.role("combobox", "Metric").select("usd")?;
     b.role("combobox", "Chart view").select("interval")?;
@@ -2518,7 +2557,7 @@ fn run_metrics(h: &Harness) -> Result<()> {
         "//tbody[.//button[@aria-label='Settled tokens for first-coordinator · Fixture Chat']]",
     );
     chat_row.xpath(".//button").click()?;
-    chat_row.contains("No settled token receipt in this selection.")?;
+    chat_row.contains("No final token counts in the selected time range.")?;
     h.click("Pause live updates")?;
     fs::write(h.dir.path().join("chat-gate"), "")?;
     h.click("Resume live updates")?;
@@ -2824,7 +2863,7 @@ fn stacked_metrics(h: &Harness) -> Result<()> {
         .visible()?;
     b.goto(&format!("{}&from={}&to={}", b.url()?, at + 500, at + 1500))?;
     worker_row.xpath(".//button").click()?;
-    worker_row.contains("No settled token receipt in this selection.")?;
+    worker_row.contains("No final token counts in the selected time range.")?;
     h.no_overflow()
 }
 scenario!(
@@ -2850,7 +2889,7 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     h.run_button("Quote export").click()?;
     h.click("Coordinator chat")?;
     b.xpath("//div[@class='coordinator-chat']//span[@class='composer-profile']")
-        .contains("first-coordinator · Harness default · Default effort")?;
+        .contains("first-coordinator · Agent default · Default effort")?;
     ensure!(
         b.xpath("//div[@class='coordinator-chat']//header[@class='chat-header']")
             .text_content()?
@@ -2870,7 +2909,7 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     b.label("Message").value("Read the attachment")?;
     h.click("Full screen coordinator chat")?;
     b.xpath("//div[@class='conversation-page']//span[@class='composer-profile']")
-        .contains("first-coordinator · Harness default · Default effort")?;
+        .contains("first-coordinator · Agent default · Default effort")?;
     b.role("region", "Coordinator chat").visible()?;
     b.xpath("//header[@class='chat-header']").absent()?;
     h.button("Return to dock").absent()?;
@@ -2893,13 +2932,13 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     minimize.click()?;
     h.click("Milestones")?;
     h.click("Add task")?;
-    b.label("What do you want to add?")
+    b.label("Describe the work to add")
         .fill("Add a timing milestone after the gate")?;
     b.cdp(
         "Emulation.setEmulatedMedia",
         json!({"features":[{"name":"prefers-reduced-motion","value":if h.mobile {"reduce"} else {"no-preference"}}]}),
     )?;
-    let create = h.button("Create milestone(s)");
+    let create = h.button("Request milestones");
     if h.mobile {
         create.tap()?;
     } else {
@@ -2946,7 +2985,7 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
         Ok((url.contains("tab=milestones") && url.contains("proposalRequest=")).then_some(()))
     })?;
     b.reload()?;
-    b.label("What do you want to add?")
+    b.label("Describe the work to add")
         .value("Add a timing milestone after the gate")?;
     h.loading_bar()
         .contains("Coordinator is preparing milestones…")?;
@@ -3029,20 +3068,20 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
         .visible()?;
     ensure!(b.url()? == filtered);
     b.label("Search activity").fill("nonexistent search")?;
-    b.text("No matching activity.").visible()?;
+    b.text("No activity matches these filters.").visible()?;
     h.click("Milestones")?;
     h.click("Add task")?;
-    b.label("What do you want to add?")
+    b.label("Describe the work to add")
         .fill("Try a proposal that fails")?;
-    h.click("Create milestone(s)")?;
+    h.click("Request milestones")?;
     let dialog = b.role("dialog", "Add task");
     dialog.contains("The fixture coordinator is unavailable.")?;
     h.loading_bar().absent()?;
     ensure!(b.url()?.contains("tab=milestones"));
-    let text = b.label("What do you want to add?");
+    let text = b.label("Describe the work to add");
     text.value("Try a proposal that fails")?;
     text.fill("What would you need to plan another milestone?")?;
-    h.click("Create milestone(s)")?;
+    h.click("Request milestones")?;
     reply.contains("The export milestone owns the generated CSV.")?;
     reply.xpath(".//button[.='Add to run']").absent()?;
     h.no_overflow()
@@ -3060,7 +3099,7 @@ fn jump_to(h: &Harness) -> Result<()> {
     h.svc.wait_state(&path, "question")?;
     h.goto()?;
     h.click("New run")?;
-    let prompt = b.label("What do you want to build?");
+    let prompt = b.label("Run brief");
     if std::env::var_os("SWARM_TEST_SCREENSHOTS").is_some() {
         b.label("Project folder").fill("/projects/quotes")?;
         prompt.fill("Add a CSV export for open quotes. Include the quote number, customer and total. Keep private quotes out of the export and add a regression test.")?;
@@ -3071,7 +3110,8 @@ fn jump_to(h: &Harness) -> Result<()> {
     let search = b.label("Find a run or view");
     search.focused()?;
     search.fill("missing project")?;
-    b.text("No matching runs or views.").visible()?;
+    b.text("No matches. Try a run name, project or view.")
+        .visible()?;
     b.key("\u{e007}")?;
     b.key("\u{e00c}")?;
     prompt.focused()?;

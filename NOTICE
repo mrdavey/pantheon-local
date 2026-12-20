@@ -1,6 +1,12 @@
 Pantheon Local
 Copyright 2026 David Truong and Pantheon Local contributors.
 
+Newsreader is distributed under the SIL Open Font License 1.1.
+The workbench includes the license at /fonts/Newsreader-OFL.txt.
+
+Agent logos from @lobehub/icons-static-svg 1.95.1 are used to identify
+supported tools. The workbench includes the MIT license at /agents/LICENSE.txt.
+
 This product includes shadcn/ui components under the following license.
 
 MIT License

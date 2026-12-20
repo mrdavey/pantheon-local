@@ -1,14 +1,46 @@
 .panel.brief {
   max-width: 52rem;
   margin-inline: auto;
-  padding-block-start: clamp(0rem, 10dvh - 3.5rem, 5rem);
+  padding-block-start: clamp(0rem, 9dvh - 4rem, 4rem);
   container-type: inline-size;
 }
-.app .brief > h1 {
-  font-size: 1.8rem;
-  line-height: 1.25;
-  letter-spacing: -.035em;
-  margin-bottom: 1.2rem;
+.brief-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  isolation: isolate;
+  background: var(--canvas);
+}
+.brief-heading::after {
+  content: "";
+  align-self: end;
+  flex: 0 0 39%;
+  aspect-ratio: 1.68;
+  background: url("/temple.webp") right top / 100% auto no-repeat;
+  filter: var(--illustration);
+  mix-blend-mode: var(--blend);
+  mask-image: linear-gradient(to right, transparent, black 18%, black 92%, transparent),
+    linear-gradient(transparent, black 5%);
+  mask-composite: intersect;
+}
+.brief-heading h1 {
+  margin: 0;
+  padding-block: .65em;
+  font-size: clamp(2.45rem, 6.28cqw, 3.5rem);
+  letter-spacing: -.025em;
+  word-spacing: .026em;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+.brief-heading em { white-space: nowrap; }
+.brief-heading em span { color: var(--sun); }
+@container (width < 32rem) {
+  .brief-heading::after { flex-basis: 43%; aspect-ratio: 1.5; }
+  .brief-heading h1 { padding-block: .45em; font-size: clamp(1.95rem, 8.4cqw, 2.6rem); }
+}
+@media (max-height: 600px) {
+  .brief-heading::after { flex-basis: min(28%, 10rem); }
+  .brief-heading h1 { font-size: 2rem; padding-block:.4em; }
 }
 .new-run-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
 .new-run-form .goal-composer {
@@ -16,10 +48,10 @@
   grid-template-columns: minmax(0, 1fr);
   gap: .8rem;
   padding: 1.25rem 1rem 1rem;
-  border: 1px solid var(--input-line);
+  border: 1px solid var(--line);
   border-radius: 1rem;
   background: var(--paper);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-sm), 0 9px 30px #37241208;
   transition: border-color .15s, box-shadow .15s;
 }
 .new-run-form .goal-composer:has(> textarea:focus-visible) {

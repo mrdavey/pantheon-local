@@ -142,7 +142,7 @@ export function TurnOutput({ source, name = "Turn log" }) {
   const rows = useMemo(() => logEntries(source || ""), [source]);
   const [visible, setVisible] = useState(80);
   return <section aria-label={name} className="turn-output">
-    {!rows.length && <p>This turn has no log output yet.</p>}
+    {!rows.length && <p>No output recorded for this turn.</p>}
     {rows.slice(0, visible).map(({ title, body, kind }, i) => <article className={'log-event log-' + kind} key={i}>
       <h4>{title}</h4>
       <LogBody {...{body,kind}} />
@@ -207,8 +207,8 @@ export function DiffExplorer({ text }) {
   const [selected, setSelected] = useState(0);
   const [limit, setLimit] = useState(300);
   const file = files[selected];
-  if (!file) return <p>No file changes.</p>;
-  return <section aria-label="Candidate diff" className="diff-explorer">
+  if (!file) return <p>This implementation changes no files.</p>;
+  return <section aria-label="Implementation diff" className="diff-explorer">
     <div className="diff-toolbar"><Label>Changed file<NativeSelect value={selected} onChange={(event) => { setSelected(Number(event.target.value)); setLimit(300); }}>
       {files.map((f, i) => <NativeSelectOption value={i} key={i}>{f.path}</NativeSelectOption>)}</NativeSelect></Label>
       <span aria-label={file.added + ' additions, ' + file.removed + ' deletions'}><b>+{file.added}</b> −{file.removed}</span></div>

@@ -31,11 +31,11 @@ function AddAgent({api, names, profiles, onAdd, onClose}) {
   const [name, setName] = useState(names[0]);
   const selected = names.includes(name) ? name : names[0];
   return <Dialog title="Add agent" onClose={onClose}>
-    <Label>Harness<NativeSelect value={selected} onChange={event => setName(event.target.value)}>
+    <Label>Agent profile<NativeSelect value={selected} onChange={event => setName(event.target.value)}>
       {names.map(id => <NativeSelectOption key={id} value={id}>{profileLabel(id, profiles[id])}</NativeSelectOption>)}
     </NativeSelect></Label>
     {selected && <ModelSettingsForm api={api} key={selected} name={selected} profile={profiles[selected]} agentOnly
-      submitLabel="Add to pool" onClose={onClose} save={({model,effort}) => onAdd({profile:selected,model,effort})} />}
+      submitLabel="Add worker" onClose={onClose} save={({model,effort}) => onAdd({profile:selected,model,effort})} />}
   </Dialog>;
 }
 
@@ -176,7 +176,9 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
     }, "Starting run…");
   };
   return <section className="panel brief">
-    <h1 tabIndex={-1}>Start a run</h1>
+    <header className="brief-heading">
+      <h1 tabIndex={-1}>What should we <em>build<span>?</span></em></h1>
+    </header>
     {picking && <Loading top>Choosing files…</Loading>}
     {loadingDestinations && modal !== "advanced" && <Loading top>Loading destinations…</Loading>}
     <form className="new-run-form" onSubmit={create}>
@@ -189,8 +191,8 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
           setDragging(false);
           if (!formBusy) addFiles(Array.from(event.dataTransfer.files));
         }}>
-        <Textarea ref={goal} id="run-goal" required rows={5} value={prompt} aria-label="What do you want to build?"
-          placeholder="What do you want to build?" onChange={event => setPrompt(event.target.value)}
+        <Textarea ref={goal} id="run-goal" required rows={5} value={prompt} aria-label="Run brief"
+          placeholder="Describe the change and how your team should test it…" onChange={event => setPrompt(event.target.value)}
           onKeyDown={startFromPrompt} />
         <FileList names={files.map(file => file.name)} disabled={formBusy} remove={i => {
           setFiles(current => current.filter((_, index) => i !== index));
@@ -240,17 +242,17 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
           <Users aria-hidden="true"/>Team
           <span id="team-summary">{agentCount} {agentCount === 1 ? "agent" : "agents"} · {label(selectedCoordinator)} coordinates</span>
           <ChevronRight aria-hidden="true"/>
-        </Button> : checking ? <Loading>Checking local agents…</Loading> : <p>{checkError || "No agents configured yet."} <Button variant="outline" type="button" onClick={onSetup}>Agent setup</Button></p>}
+        </Button> : checking ? <Loading>Checking local agents…</Loading> : <p>{checkError || "Set up an agent to start your first run."} <Button variant="outline" type="button" onClick={onSetup}>Agent setup</Button></p>}
         <Button variant="ghost" type="button" className="team-control" onClick={() => setModal("advanced")}
           aria-label="Advanced settings" aria-describedby="delivery-summary" aria-haspopup="dialog">
           <SlidersHorizontal aria-hidden="true"/>Advanced settings
-          <span id="delivery-summary">{delivery === "auto" ? "Auto-land" : delivery === "review" ? "Review before landing" :
-            destination ? "Auto-land and deploy to " + destination : "Choose a destination"}</span>
+          <span id="delivery-summary">{delivery === "auto" ? "Merge after checks pass" : delivery === "review" ? "Review before landing" :
+            destination ? "Merge and deploy to " + destination : "Choose a deployment destination"}</span>
           <ChevronRight aria-hidden="true"/>
         </Button>
       </div>
-      {!!names.length && !selectedWorkers.length && <p>Select at least one worker.</p>}
-      {!validLimit && modal !== "team" && <p role="alert">Enter a valid subagent limit in Team.</p>}
+      {!!names.length && !selectedWorkers.length && <p>Open Team and add a worker to start this run.</p>}
+      {!validLimit && modal !== "team" && <p role="alert">In Team, set the subagent limit to at least 1.</p>}
       {report && !report.git && <p role="alert">Git is required. <Button variant="outline" type="button" onClick={onSetup}>Agent setup</Button></p>}
     </form>
     {(["team","model","add-agent"].includes(modal)) && <Dialog title="Team" onClose={() => { if (modal === "team") setModal(""); }}>
@@ -261,7 +263,7 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
             {[profile?.model || profile?.detected?.label || "Agent default", profile?.effort || profile?.detected?.effort].filter(Boolean).join(" · ")} · Model settings
           </Button>
         </div>
-        <fieldset className="worker-pool"><legend>Worker pool</legend>
+        <fieldset className="worker-pool"><legend>Workers</legend>
           <Button type="button" className="add-worker" onClick={() => setModal("add-agent")}><Plus aria-hidden="true"/>Add agent</Button>
           <ol tabIndex={0} aria-label="Workers in this run">{selectedWorkers.map((slot,index) => {
             const {model,effort} = runModel({...setup.profiles[slot.profile],...slot});
@@ -278,7 +280,7 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
         <Label className="checkbox"><Checkbox checked={allowChildren} onCheckedChange={setAllowChildren} />Allow subagents</Label>
         {allowChildren && <><Label className="checkbox"><Checkbox checked={unlimited} onCheckedChange={setUnlimited} />Unlimited subagents</Label>
           {!unlimited && <Label>Concurrent subagents<Input type="number" min="1" max="4294967295" value={limit} aria-invalid={!validLimit} onChange={e => setLimit(e.target.value)} /></Label>}
-          {!validLimit && <p role="alert">Enter a positive whole number.</p>}</>}
+          {!validLimit && <p role="alert">Enter a whole number of 1 or more.</p>}</>}
       </fieldset>
       <div className="dialog-footer"><Button variant="outline" type="button" disabled={!validLimit || !selectedWorkers.length} onClick={() => setModal("")}>Done</Button></div>
       {modal === "add-agent" && <AddAgent api={api} names={names} profiles={setup.profiles} onClose={() => setModal("team")}
@@ -297,21 +299,21 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
           if (event.target.value === "deploy" && destinations === null && !loadingDestinations) loadDestinations();
         }}><NativeSelectOption value="auto">Auto-land</NativeSelectOption><NativeSelectOption value="review">Review before landing</NativeSelectOption><NativeSelectOption value="deploy">Auto-land and deploy</NativeSelectOption></NativeSelect></Label>
         <Label>Worker routing<NativeSelect value={routing} disabled={selectedWorkers.length < 2} onChange={(event) => setRouting(event.target.value)}>
-          <NativeSelectOption value="manual">Coordinator chooses</NativeSelectOption><NativeSelectOption value="balanced">Balance benchmark score and cost</NativeSelectOption>
+          <NativeSelectOption value="manual">Let the coordinator choose</NativeSelectOption><NativeSelectOption value="balanced">Balance score and cost</NativeSelectOption>
           <NativeSelectOption value="quality">Highest benchmark score</NativeSelectOption><NativeSelectOption value="economy">Favor lower cost</NativeSelectOption>
         </NativeSelect></Label>
         {delivery === "deploy" && <div className="destination-field">
           <Label>Destination<NativeSelect value={destination} disabled={loadingDestinations} onChange={(event) => setDestination(event.target.value)}>
-            <NativeSelectOption value="">Choose a destination</NativeSelectOption>{destinations?.map((name) => <NativeSelectOption key={name}>{name}</NativeSelectOption>)}</NativeSelect></Label>
+            <NativeSelectOption value="">Choose a deployment destination</NativeSelectOption>{destinations?.map((name) => <NativeSelectOption key={name}>{name}</NativeSelectOption>)}</NativeSelect></Label>
           {loadingDestinations ? <Loading>Loading destinations…</Loading> : destinationError || !destinations?.length ?
-            <><p role={destinationError ? "alert" : undefined}>{destinationError || <>Add a destination to <code>destinations.json</code>.</>}</p>
+            <><p role={destinationError ? "alert" : undefined}>{destinationError || <>Add a deployment destination to <code>destinations.json</code>, then reload the list.</>}</p>
               <Button variant="outline" type="button" onClick={loadDestinations}>Reload destinations</Button></> :
-            <p>The tested commit can land and deploy to this destination automatically.</p>}
+            <p>After checks pass, Pantheon can merge the commit and deploy it here automatically.</p>}
         </div>}
         <Label>Advisor<NativeSelect aria-label="Advisor" value={names.includes(advisor) ? advisor : ""} onChange={(event) => setAdvisor(event.target.value)}><NativeSelectOption value="">Use coordinator</NativeSelectOption>{names.map((name) => <NativeSelectOption key={name} value={name}>{label(name)}</NativeSelectOption>)}</NativeSelect></Label>
         <Label>Token target<Input type="number" min="0" step="1" value={tokens} onChange={(event) => setTokens(event.target.value)} placeholder="Optional" /></Label>
         {!followup && <Label>Target branch<Input value={target} onChange={(event) => setTarget(event.target.value)} placeholder="Current branch" /></Label>}
-        <div className="file-field"><span>Initial import files</span>
+        <div className="file-field"><span>Files to import at the start</span>
           <Button variant="outline" type="button" disabled={!path.trim() || picking} onClick={pickImports}>{picking ? "Choosing files…" : initialFiles.length ? "Add more files…" : "Choose files…"}</Button>
           <FileList names={initialFiles} remove={i => setInitialFiles(current => current.filter((_, index) => i !== index))} />
           {importError && <p role="alert" className="notice error">{importError}</p>}

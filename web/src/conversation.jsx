@@ -36,7 +36,7 @@ function Proposal({ message, run, act, busy, openMilestone }) {
       }}/>
     </li>)}</ul>
     {message.checks?.length > 0 && <>
-      <h4>Additional checks</h4>
+      <h4>Proposed checks</h4>
       <ul className="chat-checks">{message.checks.map((argv, index) => <li key={index}><Command argv={argv} /></li>)}</ul>
     </>}
     {message.proposal_state === "pending" ? <>
@@ -45,7 +45,7 @@ function Proposal({ message, run, act, busy, openMilestone }) {
         <Button variant="outline" type="button" disabled={busy} onClick={() => decide("dismiss-proposal")}>Dismiss proposal</Button>
       </div>
       {run.state === "landed" && <p>Adding these milestones starts a new round.</p>}
-      {!canAdd && <p>Wait for the current run decision before adding milestones.</p>}
+      {!canAdd && <p>Finish the current run step before adding these milestones.</p>}
       {failed && <p role="alert">Couldn’t update the proposal. Try again.</p>}
     </> : <p className="proposal-outcome">{message.proposal_state === "added" ? "Milestones added" : "Proposal dismissed"}</p>}
   </section>;
@@ -237,7 +237,7 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
       <Button variant="ghost" className="coordinator-status" aria-label={"View activity log: " + coordinatorStatus(run)} onClick={() => {setOpen(false); onOpenActivity();}}>{coordinatorStatus(run)} <ChevronRight aria-hidden="true"/></Button>
       <div ref={history} className="chat-history" role="log" aria-label="Coordinator conversation" tabIndex={0}
         onScroll={trackPosition}>
-        {messages.length === 0 && <p className="chat-empty">Ask about this run or request another milestone.</p>}
+        {messages.length === 0 && <p className="chat-empty">Ask about a decision or blocker, or request new work.</p>}
         {messages.map((message) => <article className={`chat-message${message.role === "user" ? " from-user" : ""}`} key={message.id}
           ref={message.id === focusedReply ? reply : undefined} tabIndex={message.id === focusedReply ? -1 : undefined}>
           <strong className="chat-author">{message.role === "user" ? "You" : message.role === "reviewer" ? "Coordinator review" : "Coordinator"}</strong>
@@ -269,9 +269,9 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
         {fileError && <p role="alert">{fileError}</p>}
         {sending && <p role="status">Sending…</p>}
         {paused && <p>Resume the run to send a message.</p>}
-        {full && <p>This conversation is full.</p>}
-        {overLimit && <p role="alert">Shorten your message to 6,000 bytes.</p>}
-        {sendError && <p className="chat-error" role="alert">Your message wasn’t sent. Try again.</p>}
+        {full && <p>This conversation has reached its 200-message limit.</p>}
+        {overLimit && <p role="alert">Shorten your message to 6,000 bytes or fewer.</p>}
+        {sendError && <p className="chat-error" role="alert">Couldn’t send. Try again.</p>}
         <div>
           <Textarea ref={composer} aria-label="Message" placeholder="Message the coordinator…" rows={2}
             value={text} onChange={(event) => edit(event.target.value)} onKeyDown={(event) => {

@@ -91,7 +91,7 @@ function AssignmentFacts({ run, task, api, act, busy, openMilestone }) {
         <dl>
           <div><dt>Worker</dt><dd>{task.worker}</dd></div>
           {task.assignment_reason && <div><dt>Why {task.planned_worker || task.worker}</dt><dd>{task.assignment_reason}</dd></div>}
-          {task.paths?.length > 0 && <div><dt>Scope</dt><dd>{task.paths.join(", ")}</dd></div>}
+          {task.paths?.length > 0 && <div><dt>Assigned paths</dt><dd>{task.paths.join(", ")}</dd></div>}
           {task.assigned_at && (
             <div>
               <dt>Assigned</dt>
@@ -135,7 +135,7 @@ function AssignmentFacts({ run, task, api, act, busy, openMilestone }) {
           <p role="alert">
             {error}{" "}
             <Button variant="outline" onClick={() => setRetry((n) => n + 1)}>
-              Retry usage
+              Reload usage
             </Button>
           </p>
         )}
@@ -194,13 +194,13 @@ function AddTask({ run, act, busy, request, onClose, onReply }) {
     // The request can finish after the user has dismissed the dialog.
     if (location.search !== origin) return;
     if (ok) changeRoute({proposalRequest: id}, {replace:true});
-    else setError("Couldn’t request milestones. Check the run status and try again.");
+    else setError("Couldn’t request milestones. Your draft is still here. Try again.");
   }
 
   return (
     <Dialog title="Add task" onClose={onClose}>
       <form onSubmit={create} className="task-request">
-        <Label htmlFor="task-request">What do you want to add?</Label>
+        <Label htmlFor="task-request">Describe the work to add</Label>
         <Textarea
           id="task-request"
           rows={4}
@@ -208,7 +208,7 @@ function AddTask({ run, act, busy, request, onClose, onReply }) {
           readOnly={sending || waiting}
           onChange={(e) => setDraft(e.target.value)}
         />
-        <Button type="submit" disabled={!canSubmit}>Create milestone(s)</Button>
+        <Button type="submit" disabled={!canSubmit}>Request milestones</Button>
       </form>
       {(sending || waiting) && <p role="status">{preparingMilestones}</p>}
       {problem && <p role="alert">{problem}</p>}
@@ -308,7 +308,7 @@ export default function Milestones({ route, run, api, act, busy, explain, questi
           renderDetails={details}
         />
       ) : !tasks.length ? (
-        <p>Waiting for the coordinator’s plan.</p>
+        <p>Milestones appear when the coordinator finishes planning.</p>
       ) : view === "table" ? (
         <MilestoneTable {...{ run, tasks, api, act, busy, card, question }} onSelect={setSelected} />
       ) : (
