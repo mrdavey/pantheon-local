@@ -363,64 +363,79 @@ fn close(
     )? > 0)
 }
 
-fn load_message(conn: &Connection, run: &str, id: &str) -> Result<Message> {
-    let mut message = conn.prepare_cached(
-        "SELECT m.sequence, m.at, m.body,
+fn load_messages(conn: &Transaction<'_>, run: &str, ids: &[String]) -> Result<Vec<Message>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Start both indexed lookups from the requested IDs. Without CROSS JOIN,
+    // SQLite can scan the entire run. Separate reads avoid copying the full
+    // message for each recipient. Array positions preserve repeated IDs.
+    let requested = serde_json::to_string(ids)?;
+    let mut messages = Vec::with_capacity(ids.len());
+    let mut statement = conn.prepare_cached(
+        "SELECT m.id, m.sequence, m.at, m.body,
             (SELECT count(*) FROM mail_messages child WHERE child.run_id=m.run_id AND child.reply_to=m.id),
             parent.body
-         FROM mail_messages m
+         FROM json_each(?2) wanted
+         CROSS JOIN mail_messages m ON m.run_id=?1 AND m.id=wanted.value
          LEFT JOIN mail_messages parent ON parent.run_id=m.run_id AND parent.id=m.reply_to
-         WHERE m.run_id=? AND m.id=?",
+         ORDER BY wanted.key",
     )?;
-    let (sequence, at, body, replies, parent) = message
-        .query_row(params![run, id], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-                row.get(3)?,
-                row.get::<_, Option<Vec<u8>>>(4)?,
-            ))
-        })
-        .optional()?
-        .context("message not found")?;
-    let outgoing: Outgoing = serde_json::from_slice(&body)?;
-    let reply_author = parent
-        .map(|body| serde_json::from_slice::<Outgoing>(&body).map(|parent| parent.sender))
-        .transpose()?;
-    let mut stmt = conn.prepare_cached(
-        "SELECT body,state,at,turn FROM mail_deliveries WHERE run_id=? AND message=? ORDER BY position",
-    )?;
-    let mut rows = stmt.query(params![run, id])?;
-    let mut recipients = Vec::new();
+    let mut rows = statement.query(params![run, requested])?;
     while let Some(row) = rows.next()? {
-        let recipient: Recipient = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
-        recipients.push(Delivery {
-            identity: recipient.identity,
-            relay: recipient.relay,
-            state: serde_json::from_value(Value::String(row.get(1)?))?,
+        let outgoing: Outgoing = serde_json::from_slice(row.get_ref(3)?.as_blob()?)?;
+        let reply_author = row
+            .get::<_, Option<Vec<u8>>>(5)?
+            .map(|body| serde_json::from_slice::<Outgoing>(&body).map(|parent| parent.sender))
+            .transpose()?;
+        messages.push(Message {
+            id: row.get(0)?,
+            sequence: row.get(1)?,
             at: row.get(2)?,
-            turn: row.get(3)?,
+            replies: row.get(4)?,
+            round: outgoing.round,
+            sender: outgoing.sender,
+            recipients: Vec::with_capacity(outgoing.recipients.len()),
+            kind: outgoing.kind,
+            text: outgoing.text,
+            reply_to: outgoing.reply_to,
+            reply_author,
+            source_turn: outgoing.source_turn,
         });
     }
-    Ok(Message {
-        id: id.to_owned(),
-        sequence,
-        at,
-        replies,
-        round: outgoing.round,
-        sender: outgoing.sender,
-        recipients,
-        kind: outgoing.kind,
-        text: outgoing.text,
-        reply_to: outgoing.reply_to,
-        reply_author,
-        source_turn: outgoing.source_turn,
-    })
+    ensure!(messages.len() == ids.len(), "message not found");
+    let mut statement = conn.prepare_cached(
+        "SELECT wanted.key, d.body, d.state, d.at, d.turn
+         FROM json_each(?2) wanted
+         CROSS JOIN mail_deliveries d ON d.run_id=?1 AND d.message=wanted.value
+         ORDER BY wanted.key, d.position",
+    )?;
+    let mut rows = statement.query(params![run, requested])?;
+    while let Some(row) = rows.next()? {
+        let index = usize::try_from(row.get::<_, i64>(0)?)?;
+        let message = messages
+            .get_mut(index)
+            .context("invalid delivery position")?;
+        let recipient: Recipient = serde_json::from_slice(row.get_ref(1)?.as_blob()?)?;
+        message.recipients.push(Delivery {
+            identity: recipient.identity,
+            relay: recipient.relay,
+            state: serde_json::from_value(Value::String(row.get(2)?))?,
+            at: row.get(3)?,
+            turn: row.get(4)?,
+        });
+    }
+    Ok(messages)
+}
+
+fn load_message(conn: &Transaction<'_>, run: &str, id: &str) -> Result<Message> {
+    load_messages(conn, run, &[id.to_owned()])?
+        .pop()
+        .context("message not found")
 }
 
 fn inbox<'a>(
-    conn: &Connection,
+    conn: &Transaction<'_>,
     recipient: &str,
     page: InboxPage<'a>,
     unread: bool,
@@ -437,19 +452,20 @@ fn inbox<'a>(
            AND m.sequence>?4 AND m.sequence<=?5 AND d.{states}
          ORDER BY m.sequence LIMIT ?6",
     ))?;
-    stmt.query_map(
-        params![
-            page.run,
-            recipient,
-            page.round,
-            page.after,
-            page.through,
-            i64::try_from(page.limit.min(100))?
-        ],
-        |row| row.get::<_, String>(0),
-    )?
-    .map(|row| load_message(conn, page.run, &row?))
-    .collect()
+    let ids = stmt
+        .query_map(
+            params![
+                page.run,
+                recipient,
+                page.round,
+                page.after,
+                page.through,
+                i64::try_from(page.limit.min(100))?
+            ],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    load_messages(conn, page.run, &ids)
 }
 
 struct InboxPage<'a> {
@@ -480,7 +496,7 @@ pub(super) fn linked_reply(
 
 impl Store {
     pub fn mail_message(&self, run: &str, id: &str) -> Result<Message> {
-        load_message(&self.lock()?.conn, run, id)
+        load_message(&self.lock()?.conn.transaction()?, run, id)
     }
 
     pub fn mail_max_sequence(&self, run: &str) -> Result<i64> {
@@ -499,7 +515,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<Message>> {
         inbox(
-            &self.lock()?.conn,
+            &self.lock()?.conn.transaction()?,
             recipient,
             InboxPage {
                 run,
@@ -522,7 +538,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<Message>> {
         inbox(
-            &self.lock()?.conn,
+            &self.lock()?.conn.transaction()?,
             recipient,
             InboxPage {
                 run,
@@ -700,8 +716,9 @@ impl Store {
 
     pub fn mail_history(&self, run: &str, raw_query: &str, thread: Option<&str>) -> Result<Value> {
         let query = query(raw_query)?;
-        let db = self.lock()?;
-        let conn = &db.conn;
+        let mut db = self.lock()?;
+        // Read the revision, page and deliveries from the same SQLite snapshot.
+        let conn = &db.conn.transaction()?;
         let revision = revision(conn, run)?;
         let root_id = thread.map(|id| thread_root(conn, run, id)).transpose()?;
         if !query.ids.is_empty() {
@@ -709,11 +726,7 @@ impl Store {
                 thread.is_none(),
                 "use the message list to look up multiple IDs"
             );
-            let messages = query
-                .ids
-                .iter()
-                .map(|id| load_message(conn, run, id))
-                .collect::<Result<Vec<_>>>()?;
+            let messages = load_messages(conn, run, &query.ids)?;
             return Ok(
                 json!({"messages":messages,"revision":revision,"next":null,"participants":[]}),
             );
@@ -797,11 +810,7 @@ impl Store {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let messages = ids
-            .iter()
-            .take(PAGE_SIZE)
-            .map(|id| load_message(conn, run, id))
-            .collect::<Result<Vec<_>>>()?;
+        let messages = load_messages(conn, run, &ids[..ids.len().min(PAGE_SIZE)])?;
         let mut next = None;
         if ids.len() > PAGE_SIZE
             && let Some(last) = messages.last()
@@ -1100,6 +1109,59 @@ mod tests {
     }
 
     #[test]
+    fn receipt_refresh_cost_is_bounded_by_the_request_and_not_the_run() -> Result<()> {
+        use rusqlite::{
+            StatementStatus,
+            trace::{TraceEvent, TraceEventCodes},
+        };
+
+        // Compare the same IDs with and without unrelated mail. SQLite instruction
+        // counts catch a scan without making the test depend on machine speed.
+        fn measure(size: usize) -> Result<usize> {
+            let dir = tempfile::tempdir()?;
+            let store = Store::open(dir.path())?;
+            let mut run = saved_run(&store, "demo")?;
+            let changes: Vec<_> = (0..size)
+                .map(|i| Change::Send(outgoing(&i.to_string())))
+                .collect();
+            store.save_with_mail(&mut run, "seed", &[], &changes)?;
+            let (cost, counts) = std::sync::mpsc::channel();
+            store.lock()?.conn.trace_v2(
+                TraceEventCodes::SQLITE_TRACE_PROFILE,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Profile(stmt, _) = event {
+                        let _ = cost.send(stmt.get_status(StatementStatus::VmStep) as usize);
+                    }
+                }),
+            )?;
+            let ids = vec![outgoing("0").id(); 20];
+            let page = store.mail_history("demo", &format!("ids={}", ids.join(",")), None)?;
+            let messages = page["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), ids.len());
+            assert!(
+                messages
+                    .iter()
+                    .all(|m| m["id"] == ids[0] && m == &messages[0])
+            );
+            let steps: Vec<_> = counts.try_iter().collect();
+            assert!(
+                !steps.is_empty() && steps.len() < ids.len(),
+                "executed {} statements for {} messages",
+                steps.len(),
+                ids.len()
+            );
+            Ok(steps.into_iter().sum())
+        }
+        let small = measure(1)?;
+        let large = measure(200)?;
+        assert!(
+            large < small * 2,
+            "unrelated mail increased SQLite work from {small} to {large} steps"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn receipt_refresh_accepts_one_hundred_messages_in_requested_order() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
@@ -1213,6 +1275,16 @@ mod tests {
         assert_eq!(thread["root"]["id"], id);
         assert_eq!(thread["messages"][0]["id"], reply_id);
         assert_eq!(thread["messages"][0]["reply_author"]["name"], "coordinator");
+        let query = format!("ids={reply_id},{id},{reply_id}");
+        let batch = store.mail_history("demo", &query, None)?;
+        assert_eq!(batch["messages"][0], thread["messages"][0]);
+        assert_eq!(batch["messages"][1], thread["root"]);
+        assert_eq!(batch["messages"][2], thread["messages"][0]);
+        assert!(
+            store
+                .mail_history("demo", &format!("{query},missing"), None)
+                .is_err()
+        );
         assert_eq!(store.mail_reply("demo", &id, "ui-worker")?, Some(reply_id));
         assert!(store.mail_reply("demo", &id, "test-worker")?.is_none());
         assert_eq!(store.snapshot()?["cursor"], cursor);

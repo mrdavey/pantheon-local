@@ -35,7 +35,7 @@ Worker checkouts for new runs live in a Git-ignored folder inside the selected p
 
 Keep the milestone table, map and Kanban board on the same assignment details component. Route Add task and chat proposals through the coordinator conversation and the same acceptance command. Fetch activity pages and milestone receipts on demand. Use the shared refresh hooks in `web/src/run-page.js` for revision-driven feeds so updates cannot starve a slow read. Keep Agents output on the shared paged turn log. Save native child metadata and output with the originating turn.
 
-Keep mailbox delivery evidence tied to the receiving turn. Qualify queue recovery with disposable runs and a fake clock. See the [agent mail contract](docs/agent-adapters.md#agent-mail) for adapter receipts and live qualification.
+Keep mailbox delivery evidence tied to the receiving turn. Keep receipt reads in request order and verify that unrelated history does not increase the work for a page. Qualify queue recovery with disposable runs and a fake clock. See the [agent mail contract](docs/agent-adapters.md#agent-mail) for adapter receipts and live qualification.
 
 Run-scoped worker settings and coordinator identities belong in the run’s profile snapshot. Start coordinator project work in the selected subdirectory of the private integration checkout. Recreate an empty selected subdirectory in each private execution checkout. Keep milestone clones isolated from the selected project checkout, and read implementation previews from the candidate commit.
 

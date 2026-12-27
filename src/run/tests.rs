@@ -1582,7 +1582,8 @@ fn mailbox_wakes_new_messages_past_a_full_prompt_page() -> Result<()> {
         )?;
     }
     engine.save(&mut run, "seed")?;
-    let mut turn = json!({"id":"busy","role":"worker","task":"api","round":1,"state":"running","mail_token":"binding"});
+    let mut turn = json!({"id":"busy","role":"worker","task":"api","round":1,"state":"running",
+        "mail_token":hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"test"))});
     fs::create_dir_all(engine.jobdir(&run, "busy"))?;
     engine.mail_prepare(&run, &mut turn, &mut json!({}), false)?;
     push(&mut run["turns"], turn);
@@ -1596,6 +1597,38 @@ fn mailbox_wakes_new_messages_past_a_full_prompt_page() -> Result<()> {
         run["turns"][0]["mail_wake"]["messages"],
         run["tasks"][0]["mail_decisions"]
     );
+    let checkpoint = |args: Value| {
+        engine.agent_mail(
+            "busy-inbox",
+            "busy",
+            "test",
+            &serde_json::to_vec(&json!({"op":"checkpoint","args":args,"request_id":"page"}))?,
+        )
+    };
+    let first = checkpoint(json!({}))?;
+    assert_eq!(first["through"], 13);
+    assert_eq!(first["next"], 12);
+    let sequences = a(&first["messages"])
+        .iter()
+        .map(|m| num(&m["sequence"]))
+        .collect::<Vec<_>>();
+    assert_eq!(sequences, (1..=12).collect::<Vec<_>>());
+
+    // A new delivery between pages belongs to the next checkpoint.
+    let mut run = engine.store.get("busy-inbox")?;
+    mailbox::coordinator_message(
+        &mut run,
+        &json!({"id":"planner"}),
+        &json!({"id":"newer","to":["api"],"text":"Later update"}),
+    )?;
+    engine.save(&mut run, "later-delivery")?;
+    let last = checkpoint(json!({"after":first["next"],"through":first["through"]}))?;
+    assert_eq!(a(&last["messages"]).len(), 1);
+    assert_eq!(
+        last["messages"][0]["id"],
+        run["tasks"][0]["mail_decisions"][0]
+    );
+    assert!(last["next"].is_null());
     Ok(())
 }
 
