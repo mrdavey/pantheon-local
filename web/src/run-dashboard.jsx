@@ -54,7 +54,7 @@ function DashboardMetrics({ run, api, working }) {
       <div><dt>Agents working</dt><dd>{working}</dd></div>
     </dl>
     {error ? <p role="status">{error} <Button size="sm" variant="outline" onClick={retryMetrics}>Reload usage</Button></p>
-      : data ? <><SettledTokenDetails data={data}/><TokenTrend turns={data.turns} start={bounds.first} end={bounds.end}/></>
+      : data ? <><SettledTokenDetails data={data}/><TokenTrend turns={data.turns} start={bounds.usageStart} end={bounds.usageEnd}/></>
       : <Loading>Loading metrics…</Loading>}
   </>;
 }

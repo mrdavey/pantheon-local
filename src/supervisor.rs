@@ -194,7 +194,7 @@ fn execute(dir: &Path) -> Result<Value> {
                     if let Some(obj) = event.as_object_mut() {
                         obj.insert(
                             "logged_at".into(),
-                            chrono::Utc::now().timestamp_millis().into(),
+                            jiff::Timestamp::now().as_millisecond().into(),
                         );
                     }
                     let child = agents.event(&mut event).unwrap_or_else(|e| {
@@ -235,8 +235,7 @@ fn execute(dir: &Path) -> Result<Value> {
             } else {
                 "result"
             };
-            let event =
-                json!({"type":kind,"text":text,"logged_at":chrono::Utc::now().timestamp_millis()});
+            let event = json!({"type":kind,"text":text,"logged_at":jiff::Timestamp::now().as_millisecond()});
             serde_json::to_writer(&mut writer, &event)?;
             writer.write_all(b"\n")?;
         }

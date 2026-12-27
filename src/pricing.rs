@@ -115,7 +115,7 @@ pub fn finish(run: &mut Value, result: &Value) {
             {
                 continue;
             }
-            run["model_rates"][model] = json!({"input":rate["input"],"output":rate["output"],"cached":rate["cached"],"cache_write":rate["cache_write"],"source":source.as_str(),"fetched":chrono::Utc::now().to_rfc3339()});
+            run["model_rates"][model] = json!({"input":rate["input"],"output":rate["output"],"cached":rate["cached"],"cache_write":rate["cache_write"],"source":source.as_str(),"fetched":jiff::Timestamp::now()});
             count += 1;
         }
     }

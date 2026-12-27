@@ -243,7 +243,7 @@ pub fn page(run: &Value, root: &Path, query: &str) -> Result<Value> {
                 .ok()?
                 .modified()
                 .ok()?;
-            Some(chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis())
+            Some(jiff::Timestamp::try_from(time).ok()?.as_millisecond())
         });
         items.push(json!({"id":id,"role":turn["role"],"state":turn["state"],"started":started,"detail":detail,"agent":agent}));
     }

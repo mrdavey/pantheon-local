@@ -28,7 +28,10 @@ pub(super) fn resume_phase(r: &Value) -> &str {
             _ => {}
         }
     }
-    if matches!(s(r, "state"), "review" | "landed" | "evaluating" | "checks") {
+    if matches!(
+        s(r, "state"),
+        "review" | "landed" | "evaluating" | "checks" | "question"
+    ) {
         return s(r, "state");
     }
     if !s(r, "repair_id").is_empty() {
@@ -53,21 +56,6 @@ pub(super) fn suite_in_use(r: &Value) -> bool {
         turn["state"] == "running"
             && (turn["role"] == "eval" || (turn["role"] == "worker" && r["state"] == "evaluating"))
     })
-}
-
-fn supersede_candidates(r: &mut Value) {
-    let round = r["round"].clone();
-    let policy = r["policy"].clone();
-    if let Some(candidates) = r["candidates"].as_array_mut() {
-        for c in candidates {
-            if c["round"] == round
-                && c["policy"] == policy
-                && matches!(s(c, "state"), "passed" | "inconclusive" | "cancelled")
-            {
-                c["state"] = json!("superseded")
-            }
-        }
-    }
 }
 
 fn legacy_target_matches(run: &Value, action: &Value, previous: &str) -> Result<bool> {
@@ -219,9 +207,8 @@ fn selected_evidence(run: &Value, reference: &Value, root: &Path) -> String {
         text
     };
     // Accepted milestone and candidate commits are both pinned here.
-    let checkout = root.join("integration");
     let diff = match (
-        checkout.to_str(),
+        project::integration(root).ok().as_deref(),
         item["base"].as_str(),
         item["commit"].as_str(),
     ) {
@@ -422,16 +409,13 @@ impl Engine {
             }
         }
         if !a(&data["tasks"]).is_empty() {
-            let validation =
-                validate_tasks(a(&data["tasks"]), a(&r["tasks"]), &r["input"]["workers"]).and_then(
-                    |_| {
-                        if a(&data["checks"]).is_empty() {
-                            Ok(())
-                        } else {
-                            eval::validate(&json!({"checks":data["checks"]}))
-                        }
-                    },
-                );
+            let validation = validate_tasks(r, a(&data["tasks"]), a(&r["tasks"])).and_then(|_| {
+                if a(&data["checks"]).is_empty() {
+                    Ok(())
+                } else {
+                    eval::validate(&json!({"checks":data["checks"]}))
+                }
+            });
             match validation {
                 Ok(()) => {
                     reply["tasks"] = data["tasks"].clone();
@@ -467,6 +451,7 @@ impl Engine {
                 s(r, "state"),
                 "working" | "review" | "checks" | "landed" | "blocked"
             ) && (r["state"] != "blocked" || yes(&r["recipe_approved"]))
+                && !suite_in_use(r)
                 && s(r, "landing").is_empty()
                 && r["combination"].is_null(),
             "wait for the current run decision before adding milestones"
@@ -496,7 +481,7 @@ impl Engine {
                 }
             }
         }
-        validate_tasks(&tasks, a(&r["tasks"]), &r["input"]["workers"])?;
+        validate_tasks(r, &tasks, a(&r["tasks"]))?;
         self.assign(r, &mut tasks);
         for mut task in tasks {
             task["round"] = r["round"].clone();
@@ -518,7 +503,7 @@ impl Engine {
                 push(&mut r["suite_proposal"]["checks"], check.clone());
             }
         }
-        supersede_candidates(r);
+        candidate::retire(r, None);
         if !a(&msg["checks"]).is_empty() {
             r["policy"] = json!(num(&r["policy"]) + 1);
             policy(r)
@@ -886,13 +871,28 @@ impl Engine {
                             || !a(&r["turns"]).iter().any(|t| t["state"] == "running"),
                         "previous turns are still stopping"
                     );
-                    let target = num(&action["tokens"]);
-                    ensure!(target >= 0, "token target cannot be negative");
-                    r["input"]["token_target"] = json!(target);
+                    let start = num(&r["task_start"]) as usize;
+                    ensure!(
+                        task.is_empty()
+                            || a(&r["tasks"]).iter().skip(start).any(|t| {
+                                t["id"] == task
+                                    && matches!(s(t, "state"), "blocked" | "interrupted")
+                            }),
+                        "milestone no longer needs a retry"
+                    );
+                    // Whole-run resume retains its legacy default. A milestone retry
+                    // only changes the shared budget when explicitly requested.
+                    if let Some(target) = action["tokens"]
+                        .as_i64()
+                        .or_else(|| task.is_empty().then_some(0))
+                    {
+                        ensure!(target >= 0, "token target cannot be negative");
+                        r["input"]["token_target"] = json!(target);
+                    }
                     r["observer_error"] = json!("");
                     let mut restored_conflicts = Vec::new();
                     let mut retried_failures = Vec::new();
-                    for i in num(&r["task_start"]) as usize..a(&r["tasks"]).len() {
+                    for i in start..a(&r["tasks"]).len() {
                         let t = &mut r["tasks"][i];
                         if (task.is_empty() || t["id"] == task)
                             && matches!(s(t, "state"), "blocked" | "interrupted")
@@ -958,7 +958,15 @@ impl Engine {
                                 && c["state"] == "cancelled"
                             {
                                 let id = uid();
-                                let next = json!({"id":id,"base":c["base"],"tasks":c["tasks"],"state":"queued","round":c["round"],"policy":c["policy"],"name":c["name"],"baseline":c["baseline"],"parents":c["parents"]});
+                                let mut next = json!({"id":id,"base":c["base"],"tasks":c["tasks"],"state":"queued","round":c["round"],"policy":c["policy"],"name":c["name"],"baseline":c["baseline"],"parents":c["parents"]});
+                                // A resumed check uses the exact pinned merge. Give it a fresh
+                                // directory and never copy a previous host approval or receipt.
+                                if !s(c, "commit").is_empty() {
+                                    next["commit"] = c["commit"].clone();
+                                    next["preview"] = c["preview"].clone();
+                                    next["recheck"] = json!(uid());
+                                    next["recheck_count"] = c["recheck_count"].clone();
+                                }
                                 r["candidates"][i]["state"] = json!("superseded");
                                 r["candidates"][i]["detail"] =
                                     json!(format!("Verification stopped. Retrying as {id}"));
@@ -981,7 +989,7 @@ impl Engine {
                             && r["combination"].is_null(),
                         "select a passing candidate from the current round and suite"
                     );
-                    supersede_candidates(&mut r);
+                    candidate::retire(&mut r, None);
                     r["state"] = json!("repairing");
                     r["repair_id"] = action["candidate"].clone();
                     r["revision_goal"] = json!(text)
@@ -1125,7 +1133,6 @@ impl Engine {
             return Ok(());
         }
         experiment::archive_selection(r);
-        mailbox::close_round(r);
         r["policy"] = json!(num(&r["policy"]) + 1);
         r["input"]["recipe"] = pinned;
         r["recipe_approved"] = json!(true);
@@ -1157,10 +1164,12 @@ impl Engine {
         let repo = &r["repo"];
         let mut base = work_base(r).to_owned();
         if !s(repo, "Target").is_empty() {
-            base = project::target_head(s(repo, "Root"), s(repo, "Target"))?;
-            project::fetch(&self.integration(r), s(repo, "Root"), &base)?
+            base = saved_target_head(repo)?;
+            project::fetch(&self.integration(r)?, s(repo, "Root"), &base)?
         }
         experiment::archive_selection(r);
+        mailbox::close_round(r);
+        workspace::detach_landed_folder(r);
         r["round_started"] = json!(now());
         r["round"] = json!(num(&r["round"]) + 1);
         r["round_base"] = json!(base);
@@ -1219,7 +1228,9 @@ mod chat_tests {
             "candidates":[{"id":"original","state":"passed","commit":"abc"}],
             "conversation":[{"id":"prior","role":"coordinator","text":"The catalog is ready."}]});
         run["repo"] = json!({"Subdir":"apps/catalog"});
-        fs::create_dir_all(engine.integration(&run))?;
+        let integration = engine.integration_path(&run);
+        fs::create_dir_all(&integration)?;
+        project::git(&integration, &["init", "-b", "main"])?;
         engine.save(&mut run, "seed")?;
         Ok((dir, engine))
     }
@@ -1235,7 +1246,7 @@ mod chat_tests {
         let spec = read(job.join("job.json"))?;
         assert_eq!(
             Path::new(s(&spec["request"], "dir")),
-            Path::new(&engine.integration(&run))
+            Path::new(&engine.integration(&run)?)
                 .join("apps/catalog")
                 .canonicalize()?
         );

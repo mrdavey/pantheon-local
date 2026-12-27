@@ -111,9 +111,7 @@ pub(crate) fn run_checks(
     let private = eval::scratch_dir()?;
     let source = private.path().join("source");
     project::clone_repo(
-        root.join("integration")
-            .to_str()
-            .context("invalid integration path")?,
+        &project::integration(root)?,
         source.to_str().context("invalid checkout path")?,
         commit,
         "swarm-verify",
@@ -122,14 +120,14 @@ pub(crate) fn run_checks(
     let home = private.path().join("data");
     fs::create_dir(&home)?;
     let deadline = Instant::now() + Duration::from_secs(20 * 60);
-    let started = chrono::Utc::now().timestamp_millis();
+    let started = jiff::Timestamp::now().as_millisecond();
     let mut completed = vec![];
     for (i, (args, bindings)) in checks.iter().zip(envs).enumerate() {
         let (exe, rest) = args.split_first().context("missing executable")?;
         writeln!(log, "[check {}] {args:?}", i + 1)?;
         eprintln!("Checking {} of {} ({exe})", i + 1, checks.len());
         let environment_keys: Vec<_> = bindings.keys().cloned().collect();
-        let check_start = chrono::Utc::now().timestamp_millis();
+        let check_start = jiff::Timestamp::now().as_millisecond();
         let mut cmd = Command::new(exe);
         cmd.args(rest).current_dir(&cwd).env_clear();
         for key in ["PATH", "LANG", "LC_ALL", "TERM"] {
@@ -148,11 +146,11 @@ pub(crate) fn run_checks(
         eval::execute(&mut cmd, None, false, deadline)
             .with_context(|| format!("check {} failed; see {}", i + 1, evidence.display()))?;
         project::check_snapshot(source.to_str().context("invalid checkout path")?, commit)?;
-        completed.push(json!({"argv":args,"exit":0,"started":check_start,"completed":chrono::Utc::now().timestamp_millis(),"environment_keys":environment_keys}));
+        completed.push(json!({"argv":args,"exit":0,"started":check_start,"completed":jiff::Timestamp::now().as_millisecond(),"environment_keys":environment_keys}));
     }
     log.sync_all()?;
     let receipt = json!({"id":id,"run":scope["run"],"candidate":scope["candidate"],"commit":commit,"recipe":recipe,"round":scope["round"],"policy":scope["policy"],
-        "checks":completed,"started":started,"completed":chrono::Utc::now().timestamp_millis(),"log_sha256":eval::hash_file(&evidence.join("events.log"))?});
+        "checks":completed,"started":started,"completed":jiff::Timestamp::now().as_millisecond(),"log_sha256":eval::hash_file(&evidence.join("events.log"))?});
     let mut temp = tempfile::NamedTempFile::new_in(evidence)?;
     serde_json::to_writer(&mut temp, &receipt)?;
     temp.as_file().sync_all()?;

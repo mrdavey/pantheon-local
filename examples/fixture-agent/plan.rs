@@ -140,6 +140,16 @@ pub(super) fn respond(prompt: &str, ctx: &Value) -> Result<Value> {
             &["overlap.txt", "both"],
         );
     }
+    if prompt.contains("Build the release artifact") {
+        return build(
+            vec![milestone(
+                "correct",
+                "Produce the verified result.",
+                Value::Null,
+            )],
+            &["result.txt", "correct"],
+        );
+    }
     if prompt.contains("Measure approaches") {
         return build(
             vec![

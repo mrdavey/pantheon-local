@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 // query, finish the current read and catch up once, even during bursts.
 export function useRunRefresh(read, revision, pollMs = 0) {
   const refresh = useRef(null);
+  const interval = useRef(pollMs);
   useEffect(() => {
     const controller = new AbortController();
     let reading = false;
@@ -23,7 +24,7 @@ export function useRunRefresh(read, revision, pollMs = 0) {
         } while (dirty && !controller.signal.aborted);
       } finally {
         reading = false;
-        if (pollMs && !controller.signal.aborted) timer = setTimeout(refresh.current, pollMs);
+        if (interval.current && !controller.signal.aborted) timer = setTimeout(refresh.current, interval.current);
       }
     };
     return () => {
@@ -31,8 +32,12 @@ export function useRunRefresh(read, revision, pollMs = 0) {
       clearTimeout(timer);
       refresh.current = null;
     };
-  }, [read, pollMs]);
-  useEffect(() => { refresh.current?.(); }, [read, pollMs, revision]);
+  }, [read]);
+  useEffect(() => {
+    // Starting or stopping polling does not invalidate a response for this query.
+    interval.current = pollMs;
+    refresh.current?.();
+  }, [read, pollMs, revision]);
   return () => refresh.current?.();
 }
 

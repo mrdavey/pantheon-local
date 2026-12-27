@@ -64,6 +64,8 @@ Runs open on **Dashboard**. Answer questions here, open a blocked milestone, or 
 
 Open **Coordinator chat** and type a question or request. You can keep sending while a reply is in progress. Codex can take plain-text follow-ups in the active chat turn. Other coordinators process follow-ups in order, as do messages with attachments or linked evidence. In this example, the coordinator reads a timing request from an attached file. Asking “Add a timing milestone” produces a proposal to measure the export after it’s ready. Review the milestone, then select **Add to run** to accept it and add its check to the suite.
 
+If the connection drops while you send, reopen the run in the same tab and retry the unchanged draft. Pantheon checks for a saved receipt so the coordinator gets the request once. Reloading the page clears unsent text and attachments.
+
 Open **Agent messages** to follow the team’s exchanges and see who received each message. Select **Map** to see directed message counts across the run. Select a connection to read all messages between those agents in both directions. Use **Earlier messages** to load more. In **Agents → Output**, open or highlight a message to keep your place. **Show newer output** returns to the latest page. [Agent messaging guide](docs/architecture.md#agent-messages)
 
 ![Coordinator chat with an attached work note and a reply about measuring latency](docs/screenshots/coordinator-chat.png)

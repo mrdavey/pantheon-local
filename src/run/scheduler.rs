@@ -81,6 +81,28 @@ pub(super) fn budget(r: &Value) -> bool {
     let limit = num(&r["input"]["token_target"]);
     limit > 0 && num(&r["tokens"]) >= limit
 }
+
+// Only park a run after an unchanged pass through recovery, mailbox and
+// coordinator work. A save wakes it, but a receipt or deadline might not.
+fn waiting_for_input(r: &Value) -> bool {
+    let paused = match s(r, "state") {
+        "question" | "budget" | "blocked" => true,
+        // The unchanged pass has already tried all independent workers.
+        "working" => a(&r["inbox"])
+            .iter()
+            .any(|q| q["state"] == "open" && yes(&q["blocking"])),
+        "review" => matches!(s(&r["input"], "delivery"), "" | "review") || yes(&r["held"]),
+        _ => false,
+    };
+    paused
+        && s(r, "landing").is_empty()
+        && a(&r["releases"]).is_empty()
+        && !a(&r["turns"]).iter().any(|turn| turn["state"] == "running")
+        && !active(r)
+            .iter()
+            .any(|task| task["mail_wait"].is_object() && task["mail_wait"]["escalated"] != true)
+}
+
 impl Engine {
     pub fn tick(&self) -> Result<()> {
         for mut r in self.store.scheduled_runs()? {
@@ -94,11 +116,16 @@ impl Engine {
                 }
                 continue;
             }
+            let revision = num(&r["revision"]);
             if let Err(e) = self.step(&mut r) {
                 eprintln!("run {}: {e:#}", s(&r, "id"));
                 // A step can commit several receipts. Discard only edits made
                 // after the last successful save before reporting the failure.
                 r = self.store.get(s(&r, "id"))?;
+                if release::dispatch_failed(&mut r, &e) {
+                    self.save(&mut r, "release-dispatch-failed")?;
+                    continue;
+                }
                 let message = format!("{e:#}");
                 match s(&r, "state") {
                     "stopped" => {
@@ -108,26 +135,8 @@ impl Engine {
                         }
                     }
                     "landed" => {
-                        let mut changed = false;
-                        if let Some(releases) = r["releases"].as_array_mut() {
-                            for rel in releases {
-                                if matches!(
-                                    s(rel, "state"),
-                                    "queued" | "built" | "staged" | "needs-rollback" | "reconcile"
-                                ) && rel["held"] != true
-                                {
-                                    rel["state"] = json!("failed");
-                                    rel["detail"] = json!(message);
-                                    changed = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if !changed && r["observer_error"] != message {
+                        if r["observer_error"] != message {
                             r["observer_error"] = json!(message);
-                            changed = true;
-                        }
-                        if changed {
                             self.save(&mut r, "post-land-error")?;
                         }
                     }
@@ -143,6 +152,8 @@ impl Engine {
                         self.save(&mut r, "blocked")?;
                     }
                 }
+            } else if revision == num(&r["revision"]) && waiting_for_input(&r) {
+                self.store.park(s(&r, "id"))?;
             }
         }
         Ok(())
@@ -197,7 +208,7 @@ impl Engine {
         Ok(())
     }
     fn step(&self, r: &mut Value) -> Result<()> {
-        if r["state"] != "stopped" && mailbox::expire_waits(r, chrono::Utc::now().timestamp()) {
+        if r["state"] != "stopped" && mailbox::expire_waits(r, jiff::Timestamp::now().as_second()) {
             self.save(r, "mail-wait-overdue")?;
         }
         if recovery::report_failures(r) {
@@ -206,7 +217,7 @@ impl Engine {
         let landing = s(r, "landing");
         if !landing.is_empty() {
             let c = r["candidates"][index(&r["candidates"], landing)?].clone();
-            match project::target_head(s(&r["repo"], "Root"), s(&r["repo"], "Target")) {
+            match saved_target_head(&r["repo"]) {
                 Ok(head) => {
                     r["landing"] = json!("");
                     if c["commit"] == head {
@@ -260,7 +271,7 @@ impl Engine {
                 continue;
             };
             r["turns"][i]["state"] = json!("received");
-            r["turns"][i]["finished"] = json!(chrono::Utc::now().timestamp_millis());
+            r["turns"][i]["finished"] = json!(jiff::Timestamp::now().as_millisecond());
             if !s(&turn, "mail_token").is_empty() && !s(&res, "session").is_empty() {
                 r["turns"][i]["mail_session"] = res["session"].clone();
             }
@@ -495,7 +506,17 @@ impl Engine {
                 experiment::return_handoff(r, i, "The coordinator chat reached the token target.");
                 return self.save(r, "conversation-paused");
             }
-            return self.chat(r, i);
+            let revision = num(&r["revision"]);
+            let id = s(message, "id").to_owned();
+            return match self.chat(r, i) {
+                Err(error) if r["state"] == "landed" && num(&r["revision"]) == revision => {
+                    // A missing attachment must not hold up deployment or readback.
+                    *r = self.store.get(s(r, "id"))?;
+                    self.finish_chat(r, &id, &json!({"error":format!("{error:#}")}));
+                    self.save(r, "chat-start-failed")
+                }
+                result => result,
+            };
         }
         let obs = a(&r["observations"]);
         let ready = !obs.is_empty()
@@ -533,11 +554,17 @@ impl Engine {
         if !a(&r["releases"]).is_empty() {
             let mut staged = r.clone();
             let root = self.root(&staged);
-            if let Some((id, job)) = release::next_job(&mut staged, || self.store.list(), &root)? {
+            if let Some((id, job)) = release::next_job(
+                &mut staged,
+                |entry| self.store.destination_busy(entry),
+                &root,
+            )? {
                 let updated = staged["releases"].clone();
-                return self.dispatch_with(r, "release", &id, job, |r| {
-                    r["releases"] = updated;
-                });
+                return self
+                    .dispatch_with(r, "release", &id, job, |r| {
+                        r["releases"] = updated;
+                    })
+                    .with_context(|| release::Dispatch(id));
             }
             if staged["releases"] != r["releases"] {
                 r["releases"] = staged["releases"].clone();
@@ -605,7 +632,7 @@ impl Engine {
         let existing = s(r, "review_failure_id").to_owned();
         let issue_id = if existing.is_empty() {
             let id = uid();
-            let report = json!({"id":id,"role":"recovery","kind":"coordinator-review-failed","task":turn["task"],"state":"awaiting-review","agent":r["input"]["coordinator"],"started":chrono::Utc::now().timestamp_millis(),"detail":reason,"source":turn["id"],"milestones":turn["milestones"]});
+            let report = json!({"id":id,"role":"recovery","kind":"coordinator-review-failed","task":turn["task"],"state":"awaiting-review","agent":r["input"]["coordinator"],"started":jiff::Timestamp::now().as_millisecond(),"detail":reason,"source":turn["id"],"milestones":turn["milestones"]});
             push(&mut r["failure_log"], report);
             r["review_failure_id"] = json!(id);
             id
@@ -723,7 +750,7 @@ impl Engine {
                     .get(..n)
                     .context("invalid round task offset")?
                     .to_vec();
-                validate_tasks(&tasks, &prev, &r["input"]["workers"])?;
+                validate_tasks(r, &tasks, &prev)?;
                 if yes(&r["input"]["compare"]) {
                     for t in &mut tasks {
                         t["round"] = r["round"].clone()
@@ -773,6 +800,7 @@ impl Engine {
                     json!({"id":format!("repair-{}",uid()),"worker":old["worker"],"goal":out["instruction"],"class":"debugging","repair_base":c["commit"]}),
                 ];
                 self.assign(r, &mut tasks);
+                candidate::retire(r, None);
                 for t in tasks {
                     push(&mut r["tasks"], t)
                 }

@@ -177,7 +177,17 @@ fn team_coordinates_product_decisions_and_peer_handoffs() -> Result<()> {
 fn restart_recovers_workers_and_repairs_failed_candidate() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let project = repo(&tmp.path().join("repo"))?;
-    let mut svc = Service::new(tmp.path())?;
+    // A launcher inside a Git hook can carry absolute paths to the developer
+    // checkout. The fixture worker must stage and commit in its own clone.
+    let mut svc = Service::with_env(
+        tmp.path(),
+        [
+            ("GIT_DIR".into(), project.join(".git")),
+            ("GIT_WORK_TREE".into(), project.clone()),
+            ("GIT_INDEX_FILE".into(), project.join(".git/index")),
+        ]
+        .into(),
+    )?;
     let url = start(&svc, &project, "Build the fixture", json!({}))?;
     until(TIMEOUT, || {
         let run = svc.get(&url)?;
@@ -203,17 +213,33 @@ fn restart_recovers_workers_and_repairs_failed_candidate() -> Result<()> {
     svc.restart(true)?;
     let ready = svc.wait_state(&url, "review")?;
     assert_eq!(
+        git(&project, &["rev-parse", "HEAD"])?,
+        ready["repo"]["Head"]
+    );
+    assert_eq!(git(&project, &["status", "--porcelain"])?, "");
+    assert_eq!(
         rows(&ready["turns"])
             .iter()
             .filter(|t| t["role"] == "worker")
             .count(),
         4
     );
+    let repair = rows(&ready["tasks"])
+        .iter()
+        .find(|t| t["repair_base"].is_string())
+        .context("repair milestone")?;
+    let original = item(&ready["candidates"], "commit", &repair["repair_base"])?;
+    assert!(!original["detail"].as_str().unwrap_or_default().is_empty());
+    assert!(Path::new(original["log"].as_str().context("original log")?).exists());
     assert!(
-        rows(&ready["candidates"])
-            .iter()
-            .any(|c| c["state"] == "failed")
+        svc.post(
+            &url,
+            &json!({"kind":"recheck-candidate",
+        "candidate":original["id"],"text":"Retry the earlier implementation"})
+        )
+        .is_err()
     );
+    assert_eq!(original["state"], "superseded");
     let c = passing(&ready)?;
     let landed = svc.post(&url, &json!({"kind":"land","candidate":c["id"]}))?;
     assert_eq!(landed["state"], "landed");

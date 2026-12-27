@@ -2,7 +2,7 @@
 mod antigravity;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -152,7 +152,7 @@ impl Recorder {
         {
             return Ok(());
         }
-        let at = Utc::now().timestamp_millis();
+        let at = Timestamp::now().as_millisecond();
         // Coalesce bursts and bound storage while retaining the final reading of each interval.
         if self
             .history
@@ -429,7 +429,7 @@ fn legacy_sample(
     turns: &[Value],
     root: &Path,
 ) -> Result<Vec<Sample>> {
-    let at: chrono::DateTime<Utc> = file.metadata()?.modified()?.into();
+    let at = Timestamp::try_from(file.metadata()?.modified()?)?;
     let result: Value = serde_json::from_reader(file)?;
     let mut recorder = Recorder::new(&json!({"profile":profile}));
     let mut rows = recorder.single(
@@ -469,7 +469,7 @@ fn legacy_sample(
         vec![]
     } else {
         vec![Sample {
-            at: at.timestamp_millis(),
+            at: at.as_millisecond(),
             models: rows,
         }]
     })
@@ -477,7 +477,7 @@ fn legacy_sample(
 
 fn modified_millis(dir: &Path, file: &str) -> Option<i64> {
     let modified = fs::metadata(dir.join(file)).ok()?.modified().ok()?;
-    Some(chrono::DateTime::<Utc>::from(modified).timestamp_millis())
+    Some(Timestamp::try_from(modified).ok()?.as_millisecond())
 }
 
 /// Older runs stored completion only on the worker turn or its receipt file.
@@ -753,8 +753,15 @@ fn filtered_report(run: &Value, root: &Path, from: usize, task: Option<&str>) ->
         let started = t["started"]
             .as_i64()
             .or_else(|| modified_millis(&dir, "job.json"));
+        let finished = if t["state"] == "received" {
+            t["finished"]
+                .as_i64()
+                .or_else(|| modified_millis(&dir, "result.json"))
+        } else {
+            None
+        };
         let settled = settlement(t, &dir, history.last(), name)?;
-        rows.push(json!({"settled_breakdown":settled.breakdown,"settled_models":settled.models,"id":t["id"],"agent":agent,"role":t["role"],"model":name,"state":t["state"],"started":started,"samples":history,"harness":profile["kind"]}));
+        rows.push(json!({"settled_breakdown":settled.breakdown,"settled_models":settled.models,"id":t["id"],"agent":agent,"role":t["role"],"model":name,"state":t["state"],"started":started,"finished":finished,"samples":history,"harness":profile["kind"]}));
     }
     Ok(json!({"turns":rows,"next":next,"settled_tokens":run["tokens"]}))
 }
@@ -762,6 +769,32 @@ fn filtered_report(run: &Value, root: &Path, from: usize, task: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_keeps_completion_times_without_usage_and_recovers_legacy_receipts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let run = json!({"turns":[
+            {"id":"recent","role":"plan","state":"received","started":1000,"finished":45000},
+            {"id":"legacy","role":"chat","state":"received"},
+            {"id":"active","role":"chat","state":"running"}
+        ]});
+        for id in ["legacy", "active"] {
+            let dir = root.path().join("turns").join(id);
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("result.json"), "{}")?;
+        }
+        let report = report(&run, root.path(), 0)?;
+        let turns = &report["turns"];
+        assert_eq!(turns[0]["samples"], json!([]));
+        assert_eq!(turns[0]["finished"], 45000);
+        assert_eq!(
+            turns[1]["finished"].as_i64(),
+            modified_millis(&root.path().join("turns/legacy"), "result.json")
+        );
+        assert!(turns[2]["finished"].is_null());
+        Ok(())
+    }
+
     #[test]
     fn report_recovers_antigravity_turns_with_missing_or_incorrect_totals() -> Result<()> {
         let tmp = tempfile::tempdir()?;

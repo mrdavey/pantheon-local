@@ -67,7 +67,7 @@ pub fn recommend(run: &Value) -> Value {
     let recipe = &run["input"]["recipe"];
     let rule = &recipe["rule"];
     let objective = s(rule, "objective");
-    let mut result = json!({"round":run["round"],"policy":run["policy"],"at":chrono::Utc::now(),"state":"undecided"});
+    let mut result = json!({"round":run["round"],"policy":run["policy"],"at":jiff::Timestamp::now(),"state":"undecided"});
     let mut options = vec![];
     let mut baseline = None;
     for c in a(&run["candidates"])

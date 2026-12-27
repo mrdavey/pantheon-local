@@ -801,7 +801,7 @@ impl Local {
                             .map(|(_, v)| v.into_owned())
                             .unwrap_or_default();
                         project::snapshot(
-                            &root.join("integration"),
+                            Path::new(&project::integration(&root)?),
                             candidate["commit"].as_str().context("missing commit")?,
                             run["repo"]["Subdir"].as_str().unwrap_or("."),
                             &path,
@@ -811,9 +811,7 @@ impl Local {
                         let c = find(&run, "candidates", cid)?;
                         ensure!(c["commit"].is_string(), "candidate has no commit");
                         let diff = project::diff(
-                            root.join("integration")
-                                .to_str()
-                                .context("invalid integration path")?,
+                            &project::integration(&root)?,
                             c["base"].as_str().context("missing base")?,
                             c["commit"].as_str().unwrap(),
                         )?;
@@ -858,15 +856,14 @@ impl Local {
         let args: Vec<String> = serde_json::from_value(command.clone())
             .context("this recipe has no preview command")?;
         ensure!(!args.is_empty(), "this recipe has no preview command");
+        let integration = project::integration(root)?;
         let previews_dir = root.join("previews");
         fs::create_dir_all(&previews_dir)?;
         let source = tempfile::Builder::new()
             .prefix("source-")
             .tempdir_in(&previews_dir)?;
         project::clone_repo(
-            root.join("integration")
-                .to_str()
-                .context("invalid integration path")?,
+            &integration,
             source.path().to_str().context("invalid preview path")?,
             sha,
             "swarm-preview",
@@ -955,9 +952,15 @@ fn ensure_run_id(id: &str) -> Result<()> {
 
 fn output_folder(run: &Value, root: &Path, candidate: Option<&str>) -> Result<PathBuf> {
     let base = if let Some(id) = candidate {
-        find(run, "candidates", id)?;
+        let row = find(run, "candidates", id)?;
         ensure_run_id(id)?;
-        root.join("candidates").join(id).join("source")
+        let checkout = if let Some(attempt) = row["recheck"].as_str() {
+            ensure_run_id(attempt)?;
+            format!("candidates/{id}/rechecks/{attempt}")
+        } else {
+            format!("candidates/{id}/source")
+        };
+        project::subdir(root, &checkout)?
     } else {
         PathBuf::from(
             run["repo"]["Root"]
@@ -1043,6 +1046,29 @@ impl Local {
 #[cfg(test)]
 mod output_folder_tests {
     use super::*;
+
+    #[test]
+    fn opens_the_recorded_recheck_even_after_an_interrupted_evaluation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("run");
+        let candidate = root.join("candidates/v1");
+        let retry = candidate.join("rechecks/retry/app");
+        fs::create_dir_all(&retry)?;
+        let mut run = json!({"repo":{"Subdir":"app"},"candidates":[{"id":"v1","recheck":"retry"}]});
+        let open = |run: &Value| output_folder(run, &root, Some("v1"));
+        // A resumed evaluation has only a recheck. A manual retry also has the old source.
+        assert_eq!(open(&run)?, retry.canonicalize()?);
+        fs::create_dir_all(candidate.join("source/app"))?;
+        assert_eq!(open(&run)?, retry.canonicalize()?);
+        run["candidates"][0]["recheck"] = json!("../source");
+        assert!(open(&run).is_err());
+        let other = dir.path().join("other");
+        fs::create_dir_all(other.join("app"))?;
+        std::os::unix::fs::symlink(other, candidate.join("rechecks/outside"))?;
+        run["candidates"][0]["recheck"] = json!("outside");
+        assert!(open(&run).is_err());
+        Ok(())
+    }
 
     #[test]
     fn opens_only_the_recorded_project_or_candidate_subdirectory() -> Result<()> {

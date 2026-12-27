@@ -1,5 +1,5 @@
 import { Inbox as InboxIcon } from "lucide-react";
-import { useRoute, changeRoute } from "./navigation";
+import { captureRoute, changeRoute, useRoute } from "./navigation";
 import { Card } from "./components/ui/card";
 import { Badge } from "./components/ui/badge";
 import { Disclosure } from "./disclosure";
@@ -16,7 +16,7 @@ import { ImplementationLink, ImplementationDetails, ExperimentHelp, implementati
 import { Fields } from "./evidence.jsx";
 import { Markdown } from "./markdown.jsx";
 import { Dialog } from "./dialog.jsx";
-import { runTitle, activeInboxItem, inboxItems, canRetryMilestone, retryTokens } from "./run-summary.js";
+import { runTitle, activeInboxItem, inboxItems, canRetryMilestone, retryTokens, suiteInUse } from "./run-summary.js";
 import React, { useEffect, useState } from "react";
 import { RecipeEditor, branchName } from "./review.jsx";
 
@@ -25,6 +25,12 @@ const number = (value) => new Intl.NumberFormat(undefined, { maximumSignificantD
 const when = (value) => new Date(value).toLocaleString();
 const rounds = (run) => [...new Set([run.round || 1, ...(run.candidates || []).map((c) => c.round || 1)])].sort((a, b) => a - b);
 
+export function QuestionChoices({ choices, onChoose }) {
+  if (!choices?.length) return null;
+  return <div className="actions question-choices">{choices.map((choice, i) =>
+    <Button variant="outline" key={i} type="button" onClick={() => onChoose(choice)}>{choice}</Button>)}</div>;
+}
+
 export function Inbox({ runs, act, open, busy }) {
   const route = useRoute();
   const history = route.history === "open";
@@ -32,7 +38,8 @@ export function Inbox({ runs, act, open, busy }) {
   const items = runs.filter(run => !route.project || (run.project || run.id) === route.project).flatMap(inboxItems);
   const active = items.filter(activeInboxItem);
   const past = items.filter(item => !activeInboxItem(item));
-  const card = ({ run, issue, type }) => <InboxItem key={run.id + type + issue.id} {...{ run, issue, type, act, open, busy }} />;
+  const card = ({ run, issue, type }) => <InboxItem key={`${run.id}:${type}:${issue.id}:${issue.revision ?? 0}`}
+    {...{ run, issue, type, act, open, busy }} />;
   return <section className="panel inbox-page">
     <h1 tabIndex={-1}>Needs you</h1>
     {route.project && <Button variant="outline" onClick={() => changeRoute({project:null})}>Show all projects</Button>}
@@ -62,8 +69,7 @@ function InboxItem({ run, issue, type, act, open, busy }) {
         event.preventDefault();
         if (await act(run, {kind: "answer-inbox", task: issue.id, text: answer})) setAnswer("");
       }}>
-        {issue.choices?.length > 0 && <div className="actions">{issue.choices.map((choice, i) =>
-          <Button variant="outline" key={i} type="button" onClick={() => setAnswer(choice)}>{choice}</Button>)}</div>}
+        <QuestionChoices choices={issue.choices} onChoose={setAnswer} />
         <Label>Answer<Textarea required value={answer} onChange={event => setAnswer(event.target.value)} /></Label>
         {issue.tasks?.length > 0 && <p>Milestones waiting for an answer · {issue.tasks.join(", ")}</p>}
         {issue.blocking && <p className="muted">Answer to unblock the run.</p>}
@@ -244,6 +250,15 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
   const route = useRoute();
   const detail = active ? route.detail : "";
   const setDetail = detail => changeRoute({detail});
+  async function saveDetail(command, onSaved) {
+    const stillHere = captureRoute();
+    const saved = await act(command);
+    if (saved && stillHere()) {
+      onSaved?.();
+      setDetail("");
+    }
+    return saved;
+  }
   const [ab, setAB] = useState({});
   const inspected = active && route.candidate;
   const setInspected = candidate => changeRoute({candidate});
@@ -269,7 +284,7 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
     (!q.tasks?.length || q.tasks.some((task) => winner?.tasks?.includes(task))));
   const rule = run.policies?.find((entry) => entry.revision === latestPolicy)?.rule ||
     (latestPolicy === run.policy ? run.input.recipe.rule : null);
-  const evalRunning = (run.turns || []).some((t) => t.state === "running" && (t.role === "eval" || (t.role === "worker" && run.state === "evaluating")));
+  const evalRunning = suiteInUse(run);
   const canUpdateSuite = !run.landing && !run.combination && !evalRunning && (
     ["working", "evaluating", "review", "blocked", "repairing", "budget"].includes(run.state) ||
     (run.state === "stopped" && !["landed", "planning", "question", "checks"].includes(run.stopped_from))
@@ -375,13 +390,13 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
       {evalRunning && <p>Wait for the current evaluation to finish before saving changes.</p>}
       <RecipeEditor key={run.policy} recipe={run.suite_proposal || run.input.recipe || {}} label="Suite" submitLabel="Save suite"
         busy={busy || !canUpdateSuite}
-        onSave={async (recipe) => { const ok = await act({ kind: "update-suite", recipe }); if (ok) setDetail(""); return ok; }} />
+        onSave={recipe => saveDetail({ kind: "update-suite", recipe })} />
     </Dialog>}
     {(detail === "cases" || detail === "history") &&
       <ProjectRecords key={detail} kind={detail} {...{run, api, openRun}} onClose={() => setDetail("")} />}
     {detail === "feedback" && <Dialog title="Give feedback" onClose={() => setDetail("")}><form className="experiment-feedback" onSubmit={(event) => {
-      event.preventDefault(); act({ kind: "feedback", text: feedback, candidate: winner?.id, task: rollout ? "rollout" : "" })
-        .then((ok) => { if (ok) { setFeedback(""); setDetail(""); } });
+      event.preventDefault();
+      saveDetail({ kind: "feedback", text: feedback, candidate: winner?.id, task: rollout ? "rollout" : "" }, () => setFeedback(""));
     }}>
       <p>Describe a case the checks missed or a result you saw after rollout.</p>
       <Label>Feedback for the coordinator<Textarea value={feedback} onChange={(event) => setFeedback(event.target.value)} /></Label>

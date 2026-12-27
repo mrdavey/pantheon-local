@@ -202,7 +202,7 @@ fn max_sequence(conn: &Connection, run: &str) -> Result<i64> {
 
 pub(super) fn apply(tx: &Transaction, run: &str, changes: &[Change]) -> Result<bool> {
     let mut changed = false;
-    let at = chrono::Utc::now().timestamp_millis();
+    let at = jiff::Timestamp::now().as_millisecond();
     for change in changes {
         changed |= match change {
             Change::Send(outgoing) => send(tx, run, outgoing, at)?,
@@ -305,7 +305,7 @@ fn send(tx: &Transaction, run: &str, outgoing: &Outgoing, at: i64) -> Result<boo
             params![
                 run,
                 id,
-                position,
+                i64::try_from(position)?,
                 outgoing.round,
                 target.identity.id,
                 target.route().id,
@@ -364,16 +364,26 @@ fn close(
 }
 
 fn load_message(conn: &Connection, run: &str, id: &str) -> Result<Message> {
-    let (sequence, at, body, replies, parent) = conn.query_row(
+    let mut message = conn.prepare_cached(
         "SELECT m.sequence, m.at, m.body,
             (SELECT count(*) FROM mail_messages child WHERE child.run_id=m.run_id AND child.reply_to=m.id),
             parent.body
          FROM mail_messages m
          LEFT JOIN mail_messages parent ON parent.run_id=m.run_id AND parent.id=m.reply_to
          WHERE m.run_id=? AND m.id=?",
-        params![run,id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get::<_,Vec<u8>>(2)?, row.get(3)?, row.get::<_,Option<Vec<u8>>>(4)?)),
-    ).optional()?.context("message not found")?;
+    )?;
+    let (sequence, at, body, replies, parent) = message
+        .query_row(params![run, id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get(3)?,
+                row.get::<_, Option<Vec<u8>>>(4)?,
+            ))
+        })
+        .optional()?
+        .context("message not found")?;
     let outgoing: Outgoing = serde_json::from_slice(&body)?;
     let reply_author = parent
         .map(|body| serde_json::from_slice::<Outgoing>(&body).map(|parent| parent.sender))
@@ -434,7 +444,7 @@ fn inbox<'a>(
             page.round,
             page.after,
             page.through,
-            page.limit.min(100)
+            i64::try_from(page.limit.min(100))?
         ],
         |row| row.get::<_, String>(0),
     )?
@@ -543,7 +553,13 @@ impl Store {
         )?;
         Ok(stmt
             .query_map(
-                params![run, recipient, round, serde_json::to_string(known)?, limit],
+                params![
+                    run,
+                    recipient,
+                    round,
+                    serde_json::to_string(known)?,
+                    i64::try_from(limit)?
+                ],
                 |row| row.get(0),
             )?
             .collect::<rusqlite::Result<_>>()?)
@@ -554,6 +570,7 @@ impl Store {
         let mut stmt = db.conn.prepare_cached(
             "SELECT DISTINCT d.run_id FROM mail_deliveries d JOIN runs r ON r.id=d.run_id
              WHERE d.state='queued' AND json_extract(r.body,'$.state') NOT IN ('landed','stopped')
+               AND d.round=coalesce(json_extract(r.body,'$.round'),0)
              ORDER BY d.run_id",
         )?;
         Ok(stmt
@@ -729,6 +746,7 @@ impl Store {
                 before: i64::MAX,
             },
         };
+        let limit = i64::try_from(PAGE_SIZE + 1)?;
         let ids = if let (Some(a), Some(b)) = (&cursor.filter.agent_a, &cursor.filter.agent_b) {
             ensure!(
                 root_id.is_none()
@@ -744,7 +762,7 @@ impl Store {
                 ORDER BY sequence DESC LIMIT ?6"
             ))?;
             stmt.query_map(
-                params![run, cursor.through, cursor.before, a, b, PAGE_SIZE + 1],
+                params![run, cursor.through, cursor.before, a, b, limit],
                 |row| row.get::<_, String>(0),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?
@@ -773,25 +791,25 @@ impl Store {
                     cursor.filter.round,
                     cursor.filter.participant,
                     cursor.filter.milestone,
-                    PAGE_SIZE + 1
+                    limit
                 ],
                 |row| row.get::<_, String>(0),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let mut messages = ids
+        let messages = ids
             .iter()
+            .take(PAGE_SIZE)
             .map(|id| load_message(conn, run, id))
             .collect::<Result<Vec<_>>>()?;
         let mut next = None;
-        if messages.len() > PAGE_SIZE {
-            messages.pop();
-            if let Some(last) = messages.last() {
-                next = Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Cursor {
-                    before: last.sequence,
-                    ..cursor
-                })?));
-            }
+        if ids.len() > PAGE_SIZE
+            && let Some(last) = messages.last()
+        {
+            next = Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Cursor {
+                before: last.sequence,
+                ..cursor
+            })?));
         }
         let mut participants = Vec::new();
         if first_page && thread.is_none() {
@@ -910,6 +928,10 @@ mod tests {
         assert!(store.mail_message("different-run", &id).is_err());
         store.save_with_mail(&mut run, "send", &[], &[Change::Send(outgoing)])?;
         assert_eq!(store.mail_max_sequence("different-run")?, 1);
+        // Older daemons advanced the round without closing queued deliveries.
+        run["round"] = json!(3);
+        store.save(&mut run, "new-round", &[])?;
+        assert_eq!(store.mail_pending_runs()?, ["demo"]);
         let mut first = store.get("demo")?;
         first["state"] = json!("stopped");
         store.save(&mut first, "stopped", &[])?;
@@ -1074,6 +1096,31 @@ mod tests {
             None,
         )?;
         assert!(other["messages"].as_array().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_refresh_accepts_one_hundred_messages_in_requested_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut run = saved_run(&store, "demo")?;
+        let messages: Vec<_> = (0..100).map(|i| outgoing(&i.to_string())).collect();
+        let ids: Vec<_> = messages.iter().rev().map(Outgoing::id).collect();
+        let changes: Vec<_> = messages.into_iter().map(Change::Send).collect();
+        store.save_with_mail(&mut run, "seed", &[], &changes)?;
+        let query = format!("ids={}", ids.join(","));
+        let page = store.mail_history("demo", &query, None)?;
+        let rows = page["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), ids.len());
+        for (row, id) in rows.iter().zip(&ids) {
+            assert_eq!(row["id"], *id);
+            assert_eq!(row["recipients"][0]["state"], "queued");
+        }
+        assert!(
+            store
+                .mail_history("demo", &format!("{query},{}", ids[0]), None)
+                .is_err()
+        );
         Ok(())
     }
 

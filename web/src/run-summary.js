@@ -62,15 +62,21 @@ export function overTokenTarget(run) {
   return run.state === "budget" || ((run.input?.token_target || 0) > 0 && (run.tokens || 0) >= run.input.token_target);
 }
 
+export function suiteInUse(run) {
+  return (run.turns || []).some(turn => turn.state === "running" &&
+    (turn.role === "eval" || (turn.role === "worker" && run.state === "evaluating")));
+}
+
 export function canRetryMilestone(run, task) {
   if (!["blocked", "interrupted"].includes(task.state)) return false;
+  if (run.task_start && !run.tasks?.slice(run.task_start).some(item => item.id === task.id)) return false;
   if (run.state === "stopped" && (run.turns || []).some((t) => t.state === "running")) return false;
   if (["stopped", "blocked", "budget", "working"].includes(run.state)) return true;
   return Boolean(task.conflict) && ["evaluating", "review"].includes(run.state);
 }
 
 export function retryTokens(run) {
-  return overTokenTarget(run) ? 0 : run.input.token_target;
+  return overTokenTarget(run) ? 0 : undefined;
 }
 
 export function shortSummary(value, limit = 120) {

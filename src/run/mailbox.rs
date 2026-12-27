@@ -183,6 +183,15 @@ pub(super) fn close(r: &mut Value, task: &str) {
     );
 }
 
+fn active_tasks_mut(r: &mut Value) -> impl Iterator<Item = &mut Value> {
+    let start = num(&r["task_start"]) as usize;
+    r.get_mut("tasks")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .skip(start)
+}
+
 pub(super) fn close_round(r: &mut Value) {
     stage(
         r,
@@ -190,10 +199,8 @@ pub(super) fn close_round(r: &mut Value) {
             round: num(&r["round"]),
         },
     );
-    if let Some(tasks) = r["tasks"].as_array_mut() {
-        for task in tasks {
-            task["mail_wait"] = Value::Null;
-        }
+    for task in active_tasks_mut(r) {
+        task["mail_wait"] = Value::Null;
     }
 }
 
@@ -331,7 +338,7 @@ fn require(r: &mut Value, i: usize, id: &str, turn: &Value, text: &str) {
 
 pub(super) fn expire_waits(r: &mut Value, now: i64) -> bool {
     let mut expired = Vec::new();
-    for task in r["tasks"].as_array_mut().into_iter().flatten() {
+    for task in active_tasks_mut(r).filter(|task| !terminal(task)) {
         let wait = &mut task["mail_wait"];
         if wait.is_object()
             && wait["escalated"] != true
@@ -1059,7 +1066,25 @@ fn record_agent_mail(r: &mut Value, turn: &Value, id: &str, text: &str) {
     }
 }
 
-// Older daemons could persist an answer while leaving its milestone ineligible.
+// A registered wait survives interruption, an unreadable handoff or a retry.
+// Only a running turn can keep working while it waits. A queued milestone
+// must be answerable by the operator or reviewer before it can run again.
+pub(super) fn restore_waits(r: &mut Value) -> bool {
+    let mut changed = false;
+    for task in active_tasks_mut(r) {
+        if task["mail_wait"].is_object() && matches!(s(task, "state"), "pending" | "interrupted") {
+            if s(task, "question").is_empty() && !s(task, "reply").is_empty() {
+                // Older daemons could persist an operator answer without clearing the wait.
+                task["mail_wait"] = Value::Null;
+            } else {
+                task["state"] = json!("question");
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub(crate) fn recover_answers(
     r: &mut Value,
     mut lookup: impl FnMut(&str, &str, &str) -> Result<Option<String>>,
@@ -1067,18 +1092,13 @@ pub(crate) fn recover_answers(
     if r["state"] == "landed" {
         return Ok(false);
     }
-    let mut changed = false;
+    let mut changed = restore_waits(r);
     for i in num(&r["task_start"]) as usize..a(&r["tasks"]).len() {
-        let task = &mut r["tasks"][i];
-        if task["state"] == "pending"
-            && task["mail_wait"].is_object()
-            && s(task, "question").is_empty()
-            && !s(task, "reply").is_empty()
-        {
-            task["mail_wait"] = Value::Null;
-            changed = true;
-        } else if task["state"] == "question"
-            && let Some(original) = task["mail_question"].as_str()
+        let task = &r["tasks"][i];
+        if matches!(s(task, "state"), "question" | "running")
+            && let Some(original) = task["mail_wait"]["message"]
+                .as_str()
+                .or_else(|| task["mail_question"].as_str())
         {
             let original = original.to_owned();
             let from = task["mail_wait"]["from"]
@@ -1438,7 +1458,7 @@ impl Engine {
                     "worker already has a different blocking reply wait"
                 );
                 if wait.is_null() {
-                    r["tasks"][i]["mail_wait"] = json!({"message":original.id,"from":from,"at":chrono::Utc::now().timestamp()});
+                    r["tasks"][i]["mail_wait"] = json!({"message":original.id,"from":from,"at":jiff::Timestamp::now().as_second()});
                     r["tasks"][i]["mail_question"] = json!(original.id);
                     r["tasks"][i]["question"] = json!(original.text);
                     self.save(&mut r, "mail-waiting")?;

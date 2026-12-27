@@ -79,10 +79,11 @@ export function ModelSettings({ name, profile, runLabel, ...actions }) {
   </Dialog>;
 }
 
-export function ModelSettingsForm({ api, name, profile, save, onClose, agentOnly, submitLabel }) {
+export function ModelSettingsForm({ api, name, profile, save, onClose, agentOnly, submitLabel, savingModel }) {
   const [draft, setDraft] = useState({});
   const [status, setStatus] = useState(null);
-  const [saving, setSaving] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const saving = submitting || savingModel;
   const detected = profile.detected || {};
   const passesModel = ["codex", "claude", "hermes", "antigravity"].includes(profile.kind);
   const auto = {
@@ -104,7 +105,8 @@ export function ModelSettingsForm({ api, name, profile, save, onClose, agentOnly
   });
   async function submit(event) {
     event.preventDefault();
-    setSaving(true);
+    if (saving) return;
+    setSubmitting(true);
     setStatus(null);
     try {
       const input = { profile: name };
@@ -119,7 +121,7 @@ export function ModelSettingsForm({ api, name, profile, save, onClose, agentOnly
     } catch (problem) {
       setStatus({ error: true, text: problem.message });
     } finally {
-      setSaving(false);
+      setSubmitting(false);
     }
   }
   const modelName = modelChanged ? value("model") : profile.model || detected.label || detected.model;
@@ -178,7 +180,7 @@ function SetupCommand({ command }) {
   </div>;
 }
 
-export function AgentSetup({ api, report, checking, error, refresh, saveModel, onContinue }) {
+export function AgentSetup({ api, report, checking, savingModels, error, refresh, saveModel, onContinue }) {
   const route = useRoute();
   const modal = route.profile ? {name:route.profile} : route.panel;
   const setModal = next => changeRoute({panel:next?.name ? "profile" : next, profile:next?.name});
@@ -208,7 +210,7 @@ export function AgentSetup({ api, report, checking, error, refresh, saveModel, o
             <div><span className="agent-mark" aria-hidden="true">{icon ? <img src={`/agents/${icon}.svg`} alt=""/> : <Bot/>}</span><strong>{label}</strong><Badge asChild variant="outline"><small className={"state " + (state === "connected" ? "passed" : "")}>{labels[state]}</small></Badge></div>
             <div className="agent-actions">
               <Button variant="outline" type="button" aria-label={`Settings for ${label}`} onClick={() => setModal({ name })} title="Model settings"><Settings2 aria-hidden="true"/><span>Settings</span></Button>
-              <Button variant="outline" type="button" aria-label={`Use ${label}`} disabled={checking || !report.git} onClick={() => onContinue(name, report.setup)}>Use<ArrowRight aria-hidden="true"/></Button>
+              <Button variant="outline" type="button" aria-label={`Use ${label}`} disabled={checking || !report.git} onClick={() => onContinue(name)}>Use<ArrowRight aria-hidden="true"/></Button>
             </div>
           </li>;
         })}</ul> : <p>Connect a coding agent to start your first run.</p>}
@@ -231,6 +233,7 @@ export function AgentSetup({ api, report, checking, error, refresh, saveModel, o
       {notices}
       <div className="dialog-footer">{refreshButton}<Button variant="outline" type="button" className="primary" onClick={() => setModal(null)}>Done</Button></div>
     </Dialog>}
-    {modal?.name && profiles[modal.name] && <ModelSettings api={api} name={modal.name} profile={profiles[modal.name]} save={saveModel} onClose={() => setModal(null)} />}
+    {modal?.name && profiles[modal.name] && <ModelSettings api={api} name={modal.name} profile={profiles[modal.name]}
+      save={saveModel} savingModel={savingModels.includes(modal.name)} onClose={() => setModal(null)} />}
   </section>;
 }

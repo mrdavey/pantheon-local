@@ -53,6 +53,8 @@ impl Phase {
 #[serde(rename_all = "PascalCase")]
 struct ReleaseJob {
     repo: String,
+    #[serde(default)]
+    common: String,
     target: String,
     config: Destination,
     phase: Phase,
@@ -78,6 +80,7 @@ pub fn destinations(state: &Path) -> Result<Vec<String>> {
     Ok(config(state)?.into_keys().filter(|k| valid_id(k)).collect())
 }
 pub fn scrub_worker(cmd: &mut Command, state: &Path) -> Result<()> {
+    project::clear_git_context(cmd);
     for d in config(state)?.values() {
         for name in &d.environment {
             ensure!(
@@ -119,7 +122,18 @@ pub fn authorize(run: &mut Value, state: &Path) -> Result<()> {
     Ok(())
 }
 impl ReleaseJob {
-    fn invoke(&self, phase: &str, deadline: Instant, log: &File) -> Result<Vec<u8>> {
+    fn invoke(
+        &self,
+        phase: &str,
+        deadline: Instant,
+        log: &File,
+        on_start: impl FnOnce(),
+    ) -> Result<Vec<u8>> {
+        // Build and status can run for a long time before the next invocation.
+        ensure!(
+            artifact_digest(&self.config.executable)? == self.config.digest,
+            "authorized release adapter changed"
+        );
         let mut cmd = Command::new(&self.config.executable);
         cmd.arg(phase)
             .env_clear()
@@ -145,34 +159,74 @@ impl ReleaseJob {
             cmd.current_dir(&self.source);
         }
         let input = json!({"operation":self.operation,"destination":self.destination,"commit":self.commit,"source":self.source,"artifact":self.artifact,"digest":self.digest,"previous":self.previous});
-        eval::execute(
+        eval::execute_with_start(
             &mut cmd,
             Some(&serde_json::to_vec(&input)?),
             phase == "status",
             deadline,
+            on_start,
         )
     }
     fn status(&self, deadline: Instant, log: &File) -> Result<Receipt> {
-        Ok(serde_json::from_slice(
-            &self.invoke("status", deadline, log)?,
-        )?)
+        Ok(serde_json::from_slice(&self.invoke(
+            "status",
+            deadline,
+            log,
+            || {},
+        )?)?)
+    }
+    // A returned receipt records why no side effect was needed or allowed.
+    // Only errors after starting the adapter require an ambiguous write readback.
+    fn preflight(&self, deadline: Instant, log: &File) -> Result<Option<Receipt>> {
+        let live = self.status(deadline, log)?;
+        if self.phase == Phase::Rollback {
+            ensure!(
+                live.digest == self.digest,
+                "live artifact moved before release"
+            );
+            return Ok(live.healthy.then_some(live));
+        }
+        if live.digest != self.previous || (!live.digest.is_empty() && !live.healthy) {
+            return Ok(Some(live));
+        }
+        project::check_repository(&self.repo, &self.common)?;
+        ensure!(
+            project::target_head(&self.repo, &self.target)? == self.commit,
+            "target moved before deployment"
+        );
+        ensure!(
+            artifact_digest(&self.artifact)? == self.digest,
+            "release artifact changed"
+        );
+        Ok(None)
+    }
+    fn apply(&self, deadline: Instant, log: &File) -> Result<Value> {
+        let mut started = false;
+        let result = self.preflight(deadline, log).and_then(|live| {
+            if let Some(receipt) = live {
+                return Ok(serde_json::to_string(&receipt)?);
+            }
+            self.invoke(self.phase.name(), deadline, log, || started = true)?;
+            Ok(String::new())
+        });
+        match result {
+            Ok(text) => Ok(json!({"text":text})),
+            Err(error) if !started => Ok(json!({"not_started":true,"error":error.to_string()})),
+            Err(error) => Err(error),
+        }
     }
 }
 pub fn supervise(job: &Value, log: &mut File) -> Result<Value> {
     let mut j: ReleaseJob = serde_json::from_value(job.clone())?;
     let deadline = Instant::now() + Duration::from_secs(20 * 60);
-    ensure!(
-        artifact_digest(&j.config.executable)? == j.config.digest,
-        "authorized release adapter changed"
-    );
     let text = match j.phase {
         Phase::Build => {
             project::check_snapshot(&j.source, &j.commit)?;
-            j.invoke("build", deadline, log)?;
+            j.invoke("build", deadline, log, || {})?;
             project::check_snapshot(&j.source, &j.commit)?;
             j.digest = artifact_digest(&j.artifact)?;
             fs::set_permissions(&j.artifact, fs::Permissions::from_mode(0o400))?;
-            j.invoke("verify", deadline, log)?;
+            j.invoke("verify", deadline, log, || {})?;
             ensure!(
                 artifact_digest(&j.artifact)? == j.digest,
                 "artifact changed during verification"
@@ -180,147 +234,188 @@ pub fn supervise(job: &Value, log: &mut File) -> Result<Value> {
             j.digest
         }
         Phase::Readback => serde_json::to_string(&j.status(deadline, log)?)?,
-        Phase::Deploy | Phase::Rollback => {
-            let live = j.status(deadline, log)?;
-            ensure!(
-                live.digest
-                    == if j.phase == Phase::Rollback {
-                        &j.digest
-                    } else {
-                        &j.previous
-                    }
-                    .as_str(),
-                "live artifact moved before release"
-            );
-            // The destination can change health between the scheduled readback and this turn.
-            if (j.phase == Phase::Rollback && live.healthy)
-                || (j.phase == Phase::Deploy && !live.digest.is_empty() && !live.healthy)
-            {
-                return Ok(json!({"text":serde_json::to_string(&live)?}));
-            }
-            if j.phase == Phase::Deploy {
-                ensure!(
-                    project::target_head(&j.repo, &j.target)? == j.commit,
-                    "target moved before deployment"
-                );
-                ensure!(
-                    artifact_digest(&j.artifact)? == j.digest,
-                    "release artifact changed"
-                );
-            }
-            j.invoke(j.phase.name(), deadline, log)?;
-            String::new()
-        }
+        Phase::Deploy | Phase::Rollback => return j.apply(deadline, log),
     };
     Ok(json!({"text":text}))
 }
+// Only the intent that owns a destination can finish its promotion or rollback.
+// A staged release also prevents a second baseline read until held or dispatched.
+pub(crate) struct Reservation {
+    id: String,
+    destination: String,
+    staged: bool,
+}
+
+impl Reservation {
+    pub(crate) fn from_entry(entry: &Value) -> Option<Self> {
+        let staged = match s(entry, "state") {
+            "staged" if entry["held"] != true => true,
+            "reading-baseline" | "deploying" | "verify" | "verifying" | "needs-rollback"
+            | "rolling-back" | "verify-rollback" | "checking-rollback" | "uncertain"
+            | "reconcile" | "reconciling" => false,
+            _ => return None,
+        };
+        Some(Self {
+            id: s(entry, "id").to_owned(),
+            destination: s(entry, "destination").to_owned(),
+            staged,
+        })
+    }
+
+    pub(crate) fn blocks(&self, entry: &Value) -> bool {
+        self.id != s(entry, "id")
+            && self.destination == s(entry, "destination")
+            && (!self.staged || entry["state"] == "built")
+    }
+}
+
 pub fn next_job(
     run: &mut Value,
-    all_runs: impl FnOnce() -> Result<Vec<Value>>,
+    destination_busy: impl FnOnce(&Value) -> Result<bool>,
     root: &Path,
 ) -> Result<Option<(String, Value)>> {
     if run["state"] == "stopped" || run["deploy_config"].is_null() {
         return Ok(None);
     }
-    for i in 0..a(&run["releases"]).len() {
-        let entry = &run["releases"][i];
-        let repo = &run["repo"];
-        let repo_root = s(repo, "Root");
-        let target = s(repo, "Target");
-        let commit = s(entry, "commit");
-        if entry["held"] == true {
-            if matches!(s(entry, "state"), "queued" | "built" | "staged")
-                && !repo_root.is_empty()
-                && !target.is_empty()
-                && project::target_head(repo_root, target)? != commit
-            {
-                run["releases"][i]["held"] = json!(false);
-                run["releases"][i]["state"] = json!("superseded");
-                run["releases"][i]["detail"] = json!("The target moved before promotion.");
-                return Ok(None);
+    // A resumed older release can be waiting on a newer one in this same
+    // run. Finish the current destination owner before starting another read.
+    let job = a(&run["releases"])
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry["held"] != true)
+        .filter_map(|(i, entry)| {
+            let (priority, phase, next) = match s(entry, "state") {
+                "verify" => (0, Phase::Readback, "verifying"),
+                "needs-rollback" => (0, Phase::Rollback, "rolling-back"),
+                "verify-rollback" => (0, Phase::Readback, "checking-rollback"),
+                "reconcile" => (0, Phase::Readback, "reconciling"),
+                "staged" => (1, Phase::Deploy, "deploying"),
+                "queued" => (2, Phase::Build, "building"),
+                "built" => (2, Phase::Readback, "reading-baseline"),
+                _ => return None,
+            };
+            Some((priority, i, phase, next))
+        })
+        .min_by_key(|job| job.0);
+    if let Some((_, i, phase, next)) = job {
+        let id = s(&run["releases"][i], "id").to_owned();
+        return prepare_job(run, i, phase, next, destination_busy, root)
+            .with_context(|| Dispatch(id));
+    }
+    // Check held targets only after outstanding live work. A missing project
+    // must never prevent verification or rollback on a destination.
+    let repo = &run["repo"];
+    let held = |entry: &Value| {
+        entry["held"] == true && matches!(s(entry, "state"), "queued" | "built" | "staged")
+    };
+    if !s(repo, "Root").is_empty()
+        && !s(repo, "Target").is_empty()
+        && a(&run["releases"]).iter().any(held)
+    {
+        let head = super::saved_target_head(repo)?;
+        for entry in run["releases"].as_array_mut().into_iter().flatten() {
+            if held(entry) && entry["commit"] != head {
+                entry["held"] = json!(false);
+                entry["state"] = json!("superseded");
+                entry["detail"] = json!("The target moved before promotion.");
             }
-            continue;
         }
-        let (phase, next) = match s(entry, "state") {
-            "queued" => (Phase::Build, "building"),
-            "built" => (Phase::Readback, "reading-baseline"),
-            "staged" => (Phase::Deploy, "deploying"),
-            "verify" => (Phase::Readback, "verifying"),
-            "needs-rollback" => (Phase::Rollback, "rolling-back"),
-            "verify-rollback" => (Phase::Readback, "checking-rollback"),
-            "reconcile" => (Phase::Readback, "reconciling"),
-            _ => continue,
-        };
-        if all_runs()?.iter().flat_map(|r| a(&r["releases"])).any(|e| {
-            e["id"] != entry["id"]
-                && e["destination"] == entry["destination"]
-                && (matches!(
-                    s(e, "state"),
-                    "reading-baseline"
-                        | "deploying"
-                        | "verify"
-                        | "verifying"
-                        | "needs-rollback"
-                        | "rolling-back"
-                        | "verify-rollback"
-                        | "checking-rollback"
-                        | "uncertain"
-                        | "reconcile"
-                        | "reconciling"
-                ) || (e["state"] == "staged" && e["held"] != true && entry["state"] == "built"))
-        }) {
-            return Ok(None);
-        }
-        if matches!(phase, Phase::Deploy | Phase::Build)
-            && project::target_head(repo_root, target)? != commit
-        {
-            run["releases"][i]["state"] = json!("superseded");
-            run["releases"][i]["detail"] = json!("The target moved before promotion.");
-            return Ok(None);
-        }
-        let id = s(entry, "id").to_owned();
-        let dir = root.join("releases").join(&id);
-        let mut source = String::new();
-        if phase == Phase::Build {
-            fs::create_dir_all(&dir)?;
-            let checkout = dir.join("source");
-            if checkout.exists() {
-                fs::remove_dir_all(&checkout)?;
-            }
-            project::clone_repo(
-                root.join("integration")
-                    .to_str()
-                    .context("invalid integration path")?,
-                checkout.to_str().context("invalid release path")?,
-                commit,
-                "swarm-release",
-            )?;
-            source = project::checkout_subdir(&checkout, s(repo, "Subdir"))?
-                .to_str()
-                .context("invalid source path")?
-                .to_owned();
-        }
-        let j = ReleaseJob {
-            repo: repo_root.into(),
-            target: target.into(),
-            config: serde_json::from_value(run["deploy_config"].clone())?,
-            phase,
-            operation: format!("{id}/{}", phase.name()),
-            destination: s(entry, "destination").into(),
-            commit: commit.into(),
-            source,
-            artifact: dir.join("artifact"),
-            digest: s(entry, "digest").into(),
-            previous: s(entry, "previous").into(),
-        };
-        if matches!(phase, Phase::Deploy | Phase::Rollback) {
-            run["releases"][i]["last_effect"] = json!(phase);
-        }
-        run["releases"][i]["state"] = json!(next);
-        return Ok(Some((id, json!({"release":j}))));
     }
     Ok(None)
 }
+
+// Identify the exact release whose next job failed before it was committed.
+#[derive(Debug)]
+pub(super) struct Dispatch(pub String);
+
+impl std::fmt::Display for Dispatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Could not start release {}", self.0)
+    }
+}
+
+pub(super) fn dispatch_failed(run: &mut Value, error: &anyhow::Error) -> bool {
+    let Some(Dispatch(id)) = error.downcast_ref::<Dispatch>() else {
+        return false;
+    };
+    let Some(i) = find(&run["releases"], id) else {
+        return false;
+    };
+    let entry = &mut run["releases"][i];
+    entry["state"] = match s(entry, "state") {
+        "queued" | "built" | "staged" => json!("failed"),
+        // The destination may already have changed. Keep it reserved until
+        // the operator reconciles the last effect with a fresh readback.
+        "verify" | "needs-rollback" | "verify-rollback" | "reconcile" => json!("uncertain"),
+        _ => return false,
+    };
+    entry["detail"] = json!(format!("{error:#}"));
+    true
+}
+
+fn prepare_job(
+    run: &mut Value,
+    i: usize,
+    phase: Phase,
+    next: &str,
+    destination_busy: impl FnOnce(&Value) -> Result<bool>,
+    root: &Path,
+) -> Result<Option<(String, Value)>> {
+    let entry = &run["releases"][i];
+    let repo = &run["repo"];
+    let repo_root = s(repo, "Root");
+    let target = s(repo, "Target");
+    let commit = s(entry, "commit");
+    if destination_busy(entry)? {
+        return Ok(None);
+    }
+    if matches!(phase, Phase::Deploy | Phase::Build) && super::saved_target_head(repo)? != commit {
+        run["releases"][i]["state"] = json!("superseded");
+        run["releases"][i]["detail"] = json!("The target moved before promotion.");
+        return Ok(None);
+    }
+    let id = s(entry, "id").to_owned();
+    let dir = root.join("releases").join(&id);
+    let mut source = String::new();
+    if phase == Phase::Build {
+        let integration = project::integration(root)?;
+        fs::create_dir_all(&dir)?;
+        let checkout = dir.join("source");
+        if checkout.exists() {
+            fs::remove_dir_all(&checkout)?;
+        }
+        project::clone_repo(
+            &integration,
+            checkout.to_str().context("invalid release path")?,
+            commit,
+            "swarm-release",
+        )?;
+        source = project::checkout_subdir(&checkout, s(repo, "Subdir"))?
+            .to_str()
+            .context("invalid source path")?
+            .to_owned();
+    }
+    let j = ReleaseJob {
+        repo: repo_root.into(),
+        common: s(repo, "Common").into(),
+        target: target.into(),
+        config: serde_json::from_value(run["deploy_config"].clone())?,
+        phase,
+        operation: format!("{id}/{}", phase.name()),
+        destination: s(entry, "destination").into(),
+        commit: commit.into(),
+        source,
+        artifact: dir.join("artifact"),
+        digest: s(entry, "digest").into(),
+        previous: s(entry, "previous").into(),
+    };
+    if matches!(phase, Phase::Deploy | Phase::Rollback) {
+        run["releases"][i]["last_effect"] = json!(phase);
+    }
+    run["releases"][i]["state"] = json!(next);
+    Ok(Some((id, json!({"release":j}))))
+}
+
 pub fn finish(run: &mut Value, id: &str, result: &Value) -> Result<()> {
     let i = find(&run["releases"], id).context("release intent missing")?;
     let can_rollback = run["deploy_config"]["rollback"] == true;
@@ -350,24 +445,38 @@ pub fn finish(run: &mut Value, id: &str, result: &Value) -> Result<()> {
                 e["previous"] = json!(r.digest);
                 if r.healthy && r.digest == s(e, "digest") {
                     e["observed"] = json!(r.digest);
-                    e["at"] = json!(chrono::Utc::now());
+                    e["at"] = json!(jiff::Timestamp::now());
                     "deployed"
                 } else {
                     "staged"
                 }
             }
         },
-        "deploying"
-            if receipt.as_ref().is_some_and(|r| {
-                !r.digest.is_empty() && !r.healthy && r.digest == s(e, "previous")
-            }) =>
-        {
+        "deploying" if result["not_started"] == true => {
             e["last_effect"] = Value::Null;
-            e["observed"] = e["previous"].clone();
-            e["detail"] = json!("The previous artifact became unhealthy before promotion.");
             "failed"
         }
+        "deploying" if let Some(live) = receipt => {
+            e["last_effect"] = Value::Null;
+            e["observed"] = json!(live.digest);
+            if live.healthy && live.digest == s(e, "digest") {
+                e["at"] = json!(jiff::Timestamp::now());
+                "deployed"
+            } else {
+                e["detail"] = if live.digest == s(e, "previous") {
+                    json!("The previous artifact became unhealthy before promotion.")
+                } else {
+                    json!("The live artifact changed before promotion.")
+                };
+                "failed"
+            }
+        }
         "deploying" => "verify",
+        "rolling-back" if result["not_started"] == true => {
+            // Reconcile the promotion, which is still the last possible write.
+            e["last_effect"] = json!("deploy");
+            "uncertain"
+        }
         "rolling-back"
             if receipt
                 .as_ref()
@@ -375,7 +484,7 @@ pub fn finish(run: &mut Value, id: &str, result: &Value) -> Result<()> {
         {
             e["last_effect"] = json!("deploy");
             e["observed"] = e["digest"].clone();
-            e["at"] = json!(chrono::Utc::now());
+            e["at"] = json!(jiff::Timestamp::now());
             e["detail"] = json!("The promoted artifact recovered before rollback.");
             "deployed"
         }
@@ -386,10 +495,10 @@ pub fn finish(run: &mut Value, id: &str, result: &Value) -> Result<()> {
             if let Some(r) = receipt {
                 e["observed"] = json!(r.digest);
                 if r.digest == s(e, "digest") && r.healthy && (!rollback || reconciling) {
-                    e["at"] = json!(chrono::Utc::now());
+                    e["at"] = json!(jiff::Timestamp::now());
                     "deployed"
                 } else if r.digest == s(e, "previous") && (r.digest.is_empty() || r.healthy) {
-                    e["at"] = json!(chrono::Utc::now());
+                    e["at"] = json!(jiff::Timestamp::now());
                     e["detail"] = json!("The previous artifact is active.");
                     if rollback { "rolled-back" } else { "failed" }
                 } else if r.digest == s(e, "digest") && !r.healthy && !rollback {
@@ -400,7 +509,7 @@ pub fn finish(run: &mut Value, id: &str, result: &Value) -> Result<()> {
                         "failed"
                     }
                 } else if reconciling && !r.digest.is_empty() && r.healthy {
-                    e["at"] = json!(chrono::Utc::now());
+                    e["at"] = json!(jiff::Timestamp::now());
                     e["detail"] = json!("Another healthy artifact is active on the destination.");
                     "superseded"
                 } else {
@@ -468,11 +577,89 @@ mod tests {
             {"id":"done","state":"deployed","destination":"test"}
         ]});
         let root = Path::new(".");
-        assert!(next_job(&mut run, || panic!("idle release read other runs"), root)?.is_none());
+        assert!(
+            next_job(
+                &mut run,
+                |_| panic!("idle release checked other destinations"),
+                root
+            )?
+            .is_none()
+        );
         run["releases"][0]["held"] = json!(false);
-        let other = json!({"releases":[{"id":"pending","state":"uncertain","destination":"test"}]});
-        assert!(next_job(&mut run, || Ok(vec![other]), root)?.is_none());
+        let dir = tempfile::tempdir()?;
+        let store = crate::store::Store::open(dir.path())?;
+        let mut other = json!({"id":"other","releases":[{"id":"pending","state":"uncertain","destination":"test"}]});
+        store.save(&mut other, "seed", &[])?;
+        assert!(next_job(&mut run, |entry| store.destination_busy(entry), root)?.is_none());
         assert_eq!(run["releases"][0]["state"], "staged");
+        Ok(())
+    }
+
+    #[test]
+    fn adapter_launch_tracks_real_process_start_and_rechecks_authorization() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let log = File::create(dir.path().join("release.log"))?;
+        let executable = Path::new("/usr/bin/false").canonicalize()?;
+        let mut job: ReleaseJob = serde_json::from_value(json!({
+            "Repo":"","Target":"","Phase":"deploy","Operation":"demo/deploy",
+            "Destination":"demo","Commit":"abc","Artifact":"artifact",
+            "Config":{"executable":executable,"digest":artifact_digest(&executable)?}
+        }))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut started = false;
+        assert!(
+            job.invoke("deploy", deadline, &log, || started = true)
+                .is_err()
+        );
+        assert!(started, "the adapter ran and returned a failure");
+
+        job.config.digest = "different".into();
+        started = false;
+        assert!(
+            job.invoke("deploy", deadline, &log, || started = true)
+                .is_err()
+        );
+        assert!(!started);
+        assert_eq!(job.apply(deadline, &log)?["not_started"], true);
+
+        // A file may still match its pinned contents but lose execute permission.
+        job.config.executable = dir.path().join("disabled");
+        fs::write(&job.config.executable, "disabled")?;
+        job.config.digest = artifact_digest(&job.config.executable)?;
+        assert!(
+            job.invoke("deploy", deadline, &log, || started = true)
+                .is_err()
+        );
+        assert!(!started);
+        Ok(())
+    }
+
+    #[test]
+    fn a_known_launch_failure_is_distinct_from_a_lost_release_receipt() -> Result<()> {
+        for (state, effect, skipped, ambiguous) in [
+            ("deploying", "deploy", "failed", "verify"),
+            ("rolling-back", "rollback", "uncertain", "verify-rollback"),
+        ] {
+            let mut run = json!({"releases":[{"id":"r","state":state,"last_effect":effect}]});
+            let mut lost = run.clone();
+            finish(
+                &mut run,
+                "r",
+                &json!({"error":"launch failed","not_started":true}),
+            )?;
+            assert_eq!(run["releases"][0]["state"], skipped);
+            assert_eq!(
+                run["releases"][0]["last_effect"],
+                if effect == "deploy" {
+                    Value::Null
+                } else {
+                    json!("deploy")
+                }
+            );
+            finish(&mut lost, "r", &json!({"error":"outcome unknown"}))?;
+            assert_eq!(lost["releases"][0]["state"], ambiguous);
+            assert_eq!(lost["releases"][0]["last_effect"], effect);
+        }
         Ok(())
     }
 
@@ -502,13 +689,19 @@ mod tests {
     #[test]
     fn held_staged_release_can_be_cancelled_without_blocking_peers_and_hotfixes_reconcile()
     -> Result<()> {
-        let mut held_peer =
-            json!({"releases":[{"id":"old","state":"staged","held":true,"destination":"prod"}]});
+        let mut held_peer = json!({"id":"owner","releases":[{"id":"old","state":"staged","held":true,"destination":"prod"}]});
         let mut active = json!({
             "deploy_config":{"executable":"/bin/true"},
             "releases":[{"id":"new","state":"built","destination":"prod","commit":"abc","digest":"sha256:new"}]
         });
-        let job = next_job(&mut active, || Ok(vec![held_peer.clone()]), Path::new("."))?;
+        let dir = tempfile::tempdir()?;
+        let store = crate::store::Store::open(dir.path())?;
+        store.save(&mut held_peer, "held", &[])?;
+        let job = next_job(
+            &mut active,
+            |entry| store.destination_busy(entry),
+            dir.path(),
+        )?;
         assert!(job.is_some());
         assert_eq!(active["releases"][0]["state"], "reading-baseline");
 

@@ -31,6 +31,33 @@ fn git_command(dir: &str) -> Command {
     cmd
 }
 
+/// Drop the launcher's repository context from child agents while preserving
+/// their normal Git authentication, global preferences and signing setup.
+pub(crate) fn clear_git_context(cmd: &mut Command) {
+    // Git's rev-parse --local-env-vars, plus namespaces and receive hooks.
+    for key in [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_DIR",
+        "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_QUARANTINE_PATH",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_WORK_TREE",
+    ] {
+        cmd.env_remove(key);
+    }
+}
+
 fn folder_access_error(path: &Path) -> anyhow::Error {
     let help = if cfg!(target_os = "macos") {
         "Allow the launching terminal to access this folder in System Settings → Privacy & Security → Files & Folders, or choose another folder."
@@ -240,6 +267,10 @@ pub fn subdir(base: &Path, relative: &str) -> Result<PathBuf> {
 /// Git omits empty folders. Recreate a selected folder inside the private
 /// checkout without following a symlink introduced on a different base.
 pub fn checkout_subdir(base: &Path, relative: &str) -> Result<PathBuf> {
+    ensure!(
+        base.symlink_metadata()?.is_dir(),
+        "private checkout has been replaced"
+    );
     let mut dir = base
         .canonicalize()
         .context("project checkout is unavailable")?;
@@ -373,6 +404,50 @@ pub fn clone_repo(source: &str, dir: &str, base: &str, branch: &str) -> Result<(
     git(dir, &["remote", "remove", "origin"])?;
     Ok(())
 }
+
+/// A missing .git in a nested checkout makes Git silently use the developer's
+/// repository. Also reject linked worktrees and redirected work trees or refs.
+pub(crate) fn check_private_clone(dir: &str, role: &str) -> Result<()> {
+    let path = Path::new(dir);
+    ensure!(
+        path.symlink_metadata().is_ok_and(|entry| entry.is_dir())
+            && path
+                .join(".git")
+                .symlink_metadata()
+                .is_ok_and(|entry| entry.is_dir()),
+        "{role} checkout or its .git directory is missing or has been replaced: {dir}"
+    );
+    let root = path.canonicalize()?;
+    let root = path_text(&root)?;
+    let locations = git(
+        dir,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ],
+    )?;
+    ensure!(
+        locations == format!("{root}\n{root}/.git\n{root}/.git"),
+        "{role} checkout no longer has its own Git repository: {dir}"
+    );
+    Ok(())
+}
+
+/// Resolve the saved integration checkout before reusing it for agents or Git.
+pub(crate) fn integration(run_dir: &Path) -> Result<String> {
+    ensure!(
+        run_dir.symlink_metadata()?.is_dir(),
+        "run directory has been replaced"
+    );
+    let path = run_dir.join("integration");
+    let dir = path_text(&path)?;
+    check_private_clone(dir, "integration")?;
+    Ok(dir.to_owned())
+}
+
 pub fn apply_commit_policy(source: &str, target: &str) -> Result<()> {
     for key in [
         "user.name",
@@ -634,7 +709,16 @@ pub fn import_commit(target: &str, source: &str, sha: &str, reference: &str) -> 
 pub fn merge(dir: &str, sha: &str) -> Result<()> {
     git(
         dir,
-        &["-c", "core.hooksPath=/dev/null", "merge", "--no-edit", sha],
+        // Internal assembly must allow independent milestones to diverge even
+        // when the user's merge.ff setting requires fast-forwards.
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "merge",
+            "--ff",
+            "--no-edit",
+            sha,
+        ],
     )?;
     Ok(())
 }
@@ -691,6 +775,33 @@ pub fn branch_ref(target: &str) -> String {
     } else {
         format!("refs/heads/{target}")
     }
+}
+
+/// Never follow a saved project path into an enclosing repository, a moved
+/// checkout or a replacement worktree from a different clone.
+pub fn check_repository(root: &str, common: &str) -> Result<()> {
+    let locations = git(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
+    )?;
+    let matches = if common.is_empty() {
+        // Older snapshots may only have the working tree path.
+        let path = Path::new(root);
+        path.symlink_metadata()?.is_dir()
+            && locations.starts_with(&format!("{}\n", path_text(&path.canonicalize()?)?))
+    } else {
+        locations == format!("{root}\n{common}")
+    };
+    ensure!(
+        matches,
+        "The selected project or its Git directory has moved. Restore the original checkout to continue."
+    );
+    Ok(())
 }
 
 pub fn target_head(repo: &str, reference: &str) -> Result<String> {
@@ -1268,6 +1379,31 @@ mod tests {
         git(dir, &["commit", "-m", "Add non-UTF-8 content"])?;
         assert!(diff(dir, "HEAD^", "HEAD")?.contains('�'));
         assert!(diff(dir, "missing", "HEAD").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn private_assembly_merges_independent_milestones_under_ff_only() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = init(home.path())?;
+        git(dir, &["commit", "--allow-empty", "-m", "Base"])?;
+        git(dir, &["switch", "-c", "side"])?;
+        fs::write(home.path().join("side"), "side")?;
+        git(dir, &["add", "side"])?;
+        git(dir, &["commit", "-m", "Side"])?;
+        let side = head(dir)?;
+        git(dir, &["switch", "main"])?;
+        fs::write(home.path().join("main"), "main")?;
+        git(dir, &["add", "main"])?;
+        git(dir, &["commit", "-m", "Main"])?;
+        let main = head(dir)?;
+        git(dir, &["config", "merge.ff", "only"])?;
+        merge(dir, &side)?;
+        assert_eq!(
+            git(dir, &["show", "-s", "--format=%P", "HEAD"])?,
+            format!("{main} {side}")
+        );
+        assert_eq!(git(dir, &["ls-files"])?, "main\nside");
         Ok(())
     }
 

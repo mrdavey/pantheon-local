@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{SignedDuration, Timestamp, civil::Date, tz::Offset};
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde_json::{Value, json};
 use std::{
@@ -15,6 +15,7 @@ const FEED: &str = "https://api.harborframework.com/functions/v1/api/v1/leaderbo
 const SOURCE: &str =
     "https://hub.harborframework.com/datasets/terminal-bench/terminal-bench/5?tab=leaderboard";
 const SUITE: &str = "Terminal-Bench 4.1";
+const MAX_CACHE_AGE: SignedDuration = SignedDuration::from_hours(7 * 24);
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }
@@ -87,11 +88,16 @@ fn matches_profile(p: &Value, detected: &Value, row: &Value) -> bool {
         && (norm(effort) == norm(row_effort) || effort.is_empty() && manual_model)
 }
 
+fn cache_age(data: &Value, now: Timestamp) -> Option<SignedDuration> {
+    let age = now.duration_since(field(data, "fetched").parse().ok()?);
+    (age >= SignedDuration::ZERO).then_some(age)
+}
+
 /// Opening setup only uses evidence already on disk. Benchmark-routed runs
 /// still refresh and verify their own evidence snapshot through read().
 pub fn local_rows(dir: &Path) -> Vec<Value> {
     let mut rows = Vec::new();
-    let now = Utc::now();
+    let now = Timestamp::now();
     for name in ["benchmark-cache.json", "benchmarks.json"] {
         let Some(data) = File::open(dir.join(name))
             .ok()
@@ -100,12 +106,7 @@ pub fn local_rows(dir: &Path) -> Vec<Value> {
             continue;
         };
         if name == "benchmark-cache.json"
-            && !field(&data, "fetched")
-                .parse::<DateTime<Utc>>()
-                .ok()
-                .is_some_and(|at| {
-                    (chrono::Duration::zero()..chrono::Duration::days(7)).contains(&(now - at))
-                })
+            && cache_age(&data, now).is_none_or(|age| age >= MAX_CACHE_AGE)
         {
             continue;
         }
@@ -240,7 +241,7 @@ pub fn choose(
         Some(json!({"mode":mode,"reason":reason,"evidence":row,"compared":group.len()})),
     )
 }
-fn valid(row: &Value, now: DateTime<Utc>) -> bool {
+fn valid(row: &Value, now: Timestamp) -> bool {
     if ["model", "agent", "suite", "class"]
         .iter()
         .any(|k| field(row, k).is_empty())
@@ -249,15 +250,14 @@ fn valid(row: &Value, now: DateTime<Utc>) -> bool {
     {
         return false;
     }
-    let Ok(date) = NaiveDate::parse_from_str(field(row, "date"), "%Y-%m-%d") else {
+    let Ok(date) = Date::strptime("%Y-%m-%d", field(row, "date")) else {
         return false;
     };
-    let age = now.signed_duration_since(date.and_time(chrono::NaiveTime::MIN).and_utc());
+    let age_days = (Offset::UTC.to_datetime(now).date() - date).get_days();
     let Ok(url) = Url::parse(field(row, "source")) else {
         return false;
     };
-    age >= chrono::Duration::days(-1)
-        && age < chrono::Duration::days(180)
+    (-1..180).contains(&age_days)
         && url.scheme() == "https"
         && url.host().is_some()
         && url.username().is_empty()
@@ -273,7 +273,7 @@ fn bounded_json(mut reader: impl Read) -> Result<Value> {
     );
     Ok(serde_json::from_slice(&buf)?)
 }
-fn fetch(endpoint: &str, now: DateTime<Utc>) -> Result<Value> {
+fn fetch(endpoint: &str, now: Timestamp) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(4);
     let client = Client::builder().redirect(Policy::none()).build()?;
     let mut rows = Vec::new();
@@ -330,33 +330,29 @@ fn fetch(endpoint: &str, now: DateTime<Utc>) -> Result<Value> {
             .map(str::to_owned);
         if cursor.is_none() {
             ensure!(!rows.is_empty(), "benchmark feed contained no usable rows");
-            return Ok(json!({"rows":rows,"fetched":now.to_rfc3339()}));
+            return Ok(json!({"rows":rows,"fetched":now}));
         }
     }
     bail!("benchmark feed exceeded page limit")
 }
 pub fn read(cache: &Path, local: &Path) -> Value {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut out = File::open(cache)
         .ok()
         .and_then(|f| bounded_json(f).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    let age = field(&out, "fetched")
-        .parse::<DateTime<Utc>>()
-        .ok()
-        .map(|t| now.signed_duration_since(t))
-        .filter(|t| *t >= chrono::Duration::zero());
+    let age = cache_age(&out, now);
     let mut rows = out["rows"].as_array().cloned().unwrap_or_default();
     rows.retain(|r| valid(r, now));
     out["rows"] = json!(rows);
-    if age.is_none_or(|t| t >= chrono::Duration::days(1)) || rows.is_empty() {
+    if age.is_none_or(|t| t >= SignedDuration::from_hours(24)) || rows.is_empty() {
         match fetch(FEED, now) {
             Ok(fresh) => {
                 let _ = crate::supervisor::write_json(cache, &fresh);
                 out = fresh
             }
-            Err(_) if !rows.is_empty() && age.is_some_and(|t| t < chrono::Duration::days(7)) => {
+            Err(_) if !rows.is_empty() && age.is_some_and(|t| t < MAX_CACHE_AGE) => {
                 out["note"] = json!("Live feed unavailable and recent cached results are in use.")
             }
             Err(_) => out = json!({"rows":[],"note":"Live benchmark feed is unavailable."}),
@@ -475,6 +471,16 @@ mod tests {
         );
         assert_eq!(name, "budget");
         assert!(why.unwrap()["evidence"].is_null());
+    }
+    #[test]
+    fn benchmark_dates_cross_age_limits_at_utc_midnight() -> Result<()> {
+        let mut r = row("1", "Codex", 89., None);
+        r["date"] = json!("2026-01-01");
+        assert!(!valid(&r, "2025-12-30T23:59:59Z".parse()?));
+        assert!(valid(&r, "2025-12-31T00:00:00Z".parse()?));
+        assert!(valid(&r, "2026-06-30T01:59:59.999999999+02:00".parse()?));
+        assert!(!valid(&r, "2026-06-30T02:00:00+02:00".parse()?));
+        Ok(())
     }
     #[test]
     fn reject_stale_or_malformed_cache_rows() {

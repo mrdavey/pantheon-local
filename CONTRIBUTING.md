@@ -7,9 +7,11 @@ Build the React assets as described in the README. Run the Rust checks from the 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked --examples
+cargo build --locked --bins --examples
 cargo test --locked
 ```
+
+For dependency reviews, run `cargo deny --locked check advisories sources` with cargo-deny installed and `npm --prefix web audit`. Both checks need access to current advisory data.
 
 The default suite uses temporary Git repos and compiled fixture agents. The terminal launch test uses the system `script` and `stty` commands (included with macOS and available in util-linux and coreutils on Linux). To run the desktop and mobile workbench tests, install Chrome or Chromium with a matching ChromeDriver and run the command below. Set `CHROME_BIN` and `CHROMEDRIVER` when the executables are outside their standard locations.
 
@@ -54,7 +56,8 @@ CI discovers Cargo tests and examples in both standard layouts (`tests/name.rs` 
 | Standalone Cargo example | Format, lint, build and test the example, plus any suites that use it |
 | Shared test module or executable fixture | Check the targets that compile the module or launch the fixture |
 | Production daemon source | Build and lint the binary and run its unit, integration, and workbench consumers |
-| macOS launcher or release workflow | Build, extract and verify the macOS archive |
+| macOS launcher | Build, extract and verify the macOS archive |
+| Release workflow | Verify the macOS archive and test the publication commands offline |
 | Shared packaging scripts | Verify archives on Linux and macOS |
 | CI policy, removed Cargo target, or unknown input | Full coverage |
 
@@ -64,6 +67,8 @@ To inspect the selection for committed changes without contacting GitHub, run `p
 
 CI reuses a successful command from the last 20 runs when its selected targets, input files, workflow, runner and tool versions match. A later failure or missing evidence runs the command. A fresh runner builds fixtures needed by a pending test even if the earlier build passed. GitHub caches the web bundle separately.
 
-For a release tag, the selector reuses green main CI for the tagged commit or waits up to ten minutes for a known active run. Tags qualify the full daemon-backed browser suite, including changes previously checked by the frontend job alone. An unverified tag also runs the missing Rust checks. The release job then builds and verifies the macOS archive before publication. To exercise the selection rules locally, run `cargo test --locked --test ci` with Python 3 and Node.js available.
+For a release tag, the selector reuses green main CI for the tagged commit or waits up to ten minutes for a known active run. Tags qualify the full daemon-backed browser suite, including changes previously checked by the frontend job alone. An unverified tag also runs the missing Rust checks. The package job builds and verifies the macOS archive. The publisher downloads that job's artifact by ID, checks its digest and rechecks the archive against its checksum. Only that pair is published.
+
+Run `cargo test --locked --test ci` with Python 3 and Node.js available to check the selection rules and exercise the release commands with a local stand-in for GitHub.
 
 To connect another coding harness or contribute a built-in integration, follow the [agent adapter guide](docs/agent-adapters.md).

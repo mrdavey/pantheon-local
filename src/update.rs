@@ -1,6 +1,6 @@
 //! Check GitHub Releases for newer Pantheon Local versions with local caching.
 use anyhow::{Result, ensure};
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde_json::{Value, json};
 use std::{
@@ -113,20 +113,20 @@ fn read_cache(path: &Path) -> Option<Value> {
         .filter(Value::is_object)
 }
 
-fn cache_fresh(data: &Value, now: DateTime<Utc>) -> bool {
+fn cache_fresh(data: &Value, now: Timestamp) -> bool {
     let Some(checked) = data["checked"]
         .as_str()
-        .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+        .and_then(|s| s.parse::<Timestamp>().ok())
     else {
         return false;
     };
-    let age = now.signed_duration_since(checked);
+    let age = now.duration_since(checked);
     let ttl = if data["latest"].as_str().is_some_and(|s| !s.is_empty()) {
-        chrono::Duration::hours(12)
+        SignedDuration::from_hours(12)
     } else {
-        chrono::Duration::hours(1)
+        SignedDuration::from_hours(1)
     };
-    (chrono::Duration::zero()..ttl).contains(&age)
+    (SignedDuration::ZERO..ttl).contains(&age)
 }
 
 fn fetch_latest(url: &str) -> Result<(String, String)> {
@@ -177,10 +177,10 @@ pub fn cached(state: &Path) -> Option<Value> {
 /// Return an update notice if a newer release exists, refreshing the local cache when stale.
 pub fn check(state: &Path) -> Option<Value> {
     let url = endpoint()?;
-    check_with(state, &url, CURRENT, Utc::now())
+    check_with(state, &url, CURRENT, Timestamp::now())
 }
 
-fn check_with(state: &Path, url: &str, current: &str, now: DateTime<Utc>) -> Option<Value> {
+fn check_with(state: &Path, url: &str, current: &str, now: Timestamp) -> Option<Value> {
     let cache_path = state.join(CACHE_FILE);
     let existing = read_cache(&cache_path);
     if let Some(ref data) = existing
@@ -190,7 +190,7 @@ fn check_with(state: &Path, url: &str, current: &str, now: DateTime<Utc>) -> Opt
     }
     let next = match fetch_latest(url) {
         Ok((latest, release_url)) => {
-            json!({"checked": now.to_rfc3339(), "latest": latest, "url": release_url})
+            json!({"checked": now, "latest": latest, "url": release_url})
         }
         Err(_) => {
             let prev_latest = existing
@@ -201,7 +201,7 @@ fn check_with(state: &Path, url: &str, current: &str, now: DateTime<Utc>) -> Opt
                 .as_ref()
                 .and_then(|d| d["url"].as_str())
                 .unwrap_or_default();
-            json!({"checked": now.to_rfc3339(), "latest": prev_latest, "url": prev_url})
+            json!({"checked": now, "latest": prev_latest, "url": prev_url})
         }
     };
     if fs::DirBuilder::new()
@@ -252,6 +252,19 @@ mod tests {
     }
 
     #[test]
+    fn legacy_cache_timestamps_expire_at_the_exact_retry_or_release_deadline() -> Result<()> {
+        let checked: Timestamp = "2026-11-25T12:00:00.123456789Z".parse()?;
+        for (latest, hours) in [("", 1), ("1.2.3", 12)] {
+            let data = json!({"checked":"2026-11-25T12:00:00.123456789+00:00","latest":latest});
+            let expires = checked + SignedDuration::from_hours(hours);
+            assert!(!cache_fresh(&data, checked - SignedDuration::from_nanos(1)));
+            assert!(cache_fresh(&data, expires - SignedDuration::from_nanos(1)));
+            assert!(!cache_fresh(&data, expires));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn caches_release_check_and_serves_update_notice_without_repolling() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -289,7 +302,7 @@ mod tests {
             Ok(())
         });
 
-        let t0: DateTime<Utc> = "2026-11-25T12:00:00Z".parse()?;
+        let t0: Timestamp = "2026-11-25T12:00:00Z".parse()?;
         let notice = check_with(dir.path(), &endpoint, "0.4.0", t0).expect("update notice");
         server.join().unwrap()?;
         assert_eq!(notice["current"], "0.4.0");
@@ -309,7 +322,7 @@ mod tests {
             dir.path(),
             "http://127.0.0.1:1",
             "0.4.0",
-            t0 + chrono::Duration::hours(2),
+            t0 + SignedDuration::from_hours(2),
         )
         .expect("cached notice");
         assert_eq!(cached_notice, notice);

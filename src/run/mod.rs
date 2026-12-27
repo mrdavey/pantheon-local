@@ -77,7 +77,9 @@ fn index(v: &Value, id: &str) -> Result<usize> {
     find(v, id).with_context(|| format!("missing item {id}"))
 }
 fn now() -> String {
-    chrono::Utc::now().to_rfc3339()
+    // The terminal sorts run starts as UTC strings. Keep the fractional width
+    // fixed so that a trailing Z cannot sort after a later fraction.
+    format!("{:.9}", jiff::Timestamp::now())
 }
 fn read(path: impl AsRef<Path>) -> Result<Value> {
     Ok(serde_json::from_reader(fs::File::open(path)?)?)
@@ -92,6 +94,11 @@ fn work_base(r: &Value) -> &str {
         .as_str()
         .filter(|s| !s.is_empty())
         .unwrap_or(s(&r["repo"], "Head"))
+}
+fn saved_target_head(repo: &Value) -> Result<String> {
+    let root = s(repo, "Root");
+    project::check_repository(root, s(repo, "Common"))?;
+    project::target_head(root, s(repo, "Target"))
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -156,14 +163,28 @@ pub fn record_answer(r: &mut Value, q: usize, text: &str) {
         }
     }
 }
-pub fn validate_tasks(added: &[Value], existing: &[Value], workers: &Value) -> Result<()> {
+fn validate_tasks(run: &Value, added: &[Value], existing: &[Value]) -> Result<()> {
     ensure!(!added.is_empty(), "supply at least one milestone");
+    let workers = &run["input"]["workers"];
+    let first = num(&run["task_start"]) as usize;
     let mut tasks = HashMap::new();
-    for t in existing {
-        tasks.insert(s(t, "id"), t);
+    let mut retired = std::collections::HashSet::new();
+    for (index, t) in existing.iter().enumerate() {
+        let id = s(t, "id");
+        tasks.insert(id, t);
+        if matches!(s(t, "state"), "abandoned" | "superseded")
+            || (index < first && t["state"] != "committed")
+        {
+            retired.insert(id);
+        }
     }
     for t in added {
         let id = s(t, "id");
+        // Only new edges need this check. Historical assignments can retain
+        // links to work that was later replaced or abandoned.
+        for dep in a(&t["depends"]).iter().filter_map(Value::as_str) {
+            ensure!(!retired.contains(dep), "unavailable dependency {dep}");
+        }
         ensure!(
             valid_id(id)
                 && !tasks.contains_key(id)
@@ -311,14 +332,20 @@ impl Engine {
     pub fn root(&self, r: &Value) -> PathBuf {
         self.dir.join("runs").join(s(r, "id"))
     }
-    fn integration(&self, r: &Value) -> String {
+    fn integration_path(&self, r: &Value) -> String {
         self.root(r)
             .join("integration")
             .to_string_lossy()
             .into_owned()
     }
+    fn integration(&self, r: &Value) -> Result<String> {
+        project::integration(&self.root(r))
+    }
     fn coordinator_dir(&self, run: &Value) -> Result<PathBuf> {
-        project::checkout_subdir(Path::new(&self.integration(run)), s(&run["repo"], "Subdir"))
+        project::checkout_subdir(
+            Path::new(&self.integration(run)?),
+            s(&run["repo"], "Subdir"),
+        )
     }
     fn jobdir(&self, r: &Value, id: &str) -> PathBuf {
         self.root(r).join("turns").join(id)
@@ -329,6 +356,7 @@ impl Engine {
     }
     fn save_with_cases(&self, r: &mut Value, kind: &str, cases: &[Value]) -> Result<()> {
         experiment::expire_host_requests(r);
+        mailbox::restore_waits(r);
         let mail = mailbox::changes(r)?;
         self.store.save_with_mail(r, kind, cases, &mail)?;
         if mail
@@ -603,7 +631,7 @@ impl Engine {
         if approved {
             self.activate_initial_recipe(&mut r, input["recipe"].clone())?;
         }
-        let integ = self.integration(&r);
+        let integ = self.integration_path(&r);
         project::clone_repo(&repo.root, &integ, &repo.head, "swarm-integration")?;
         project::apply_commit_policy(&repo.root, &integ)?;
         if !matches!(mode, "" | "manual") {
@@ -693,7 +721,7 @@ impl Engine {
         }
         let shared = worker::shared_skills(
             dir,
-            Path::new(&self.integration(r)),
+            Path::new(&self.integration_path(r)),
             std::env::var_os("HOME").as_deref().map(Path::new),
         );
         if !shared.is_empty() {
@@ -761,7 +789,7 @@ impl Engine {
             "plan" | "repair" | "observe" | "chat" | "pricing" => Some(&r["input"]["coordinator"]),
             _ => None,
         };
-        let mut turn = json!({"id":id,"started":chrono::Utc::now().timestamp_millis(),"agent":agent,"task":task,"role":role,"generation":r["generation"],"round":r["round"],"policy":r["policy"],"state":"running","messages":msg_count});
+        let mut turn = json!({"id":id,"started":jiff::Timestamp::now().as_millisecond(),"agent":agent,"task":task,"role":role,"generation":r["generation"],"round":r["round"],"policy":r["policy"],"state":"running","messages":msg_count});
         if job["request"].is_object() {
             self.mail_prepare(
                 r,
@@ -811,7 +839,10 @@ impl Engine {
         push(&mut r["turns"], turn);
         self.save(r, "dispatched")?;
         if let Err(e) = supervisor::spawn(&dir) {
-            supervisor::write_json(&dir.join("result.json"), &json!({"error":e.to_string()}))?
+            supervisor::write_json(
+                &dir.join("result.json"),
+                &json!({"error":e.to_string(),"not_started":true}),
+            )?
         }
         Ok(())
     }

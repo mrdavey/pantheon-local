@@ -1,4 +1,4 @@
-import { changeRoute } from "./navigation";
+import { captureRoute, changeRoute } from "./navigation";
 import { Disclosure } from "./disclosure";
 import { ActivityLog } from "./activity-log";
 import React, { useEffect, useMemo, useState, useId } from "react";
@@ -14,7 +14,7 @@ import { Markdown } from "./markdown";
 import { MilestoneTime } from "./milestone-time";
 import { Status, pendingConversation, preparingMilestones } from "./status";
 import { canRetryMilestone, retryTokens, shortSummary } from "./run-summary";
-import { RoutingEvidence } from "./conversation";
+import { RoutingEvidence, useMessageSender } from "./conversation";
 import { AssignmentMap } from "./assignment-map";
 
 function MilestoneDetails({ run, task, api, act, busy, explain, openMilestone, onClose, route, openMessages }) {
@@ -170,6 +170,7 @@ function AddTask({ run, act, busy, request, onClose, onReply }) {
   const [error, setError] = useState("");
   const [draft, setDraft] = useState(null);
   const [sending, setSending] = useState(false);
+  const propose = useMessageSender(act, "propose-milestones");
   const message = request && run.conversation?.find(m => m.request_id === request);
   const reply = message && run.conversation.find(m => m.reply_to === message.id);
   const replyId = reply?.id;
@@ -185,15 +186,14 @@ function AddTask({ run, act, busy, request, onClose, onReply }) {
   async function create(event) {
     event.preventDefault();
     if (!canSubmit) return;
-    const id = crypto.randomUUID();
-    const origin = location.search;
+    const stillHere = captureRoute();
     setSending(true);
     setError("");
-    const ok = await act({ kind: "propose-milestones", id, text });
+    const id = await propose(text);
     setSending(false);
     // The request can finish after the user has dismissed the dialog.
-    if (location.search !== origin) return;
-    if (ok) changeRoute({proposalRequest: id}, {replace:true});
+    if (!stillHere()) return;
+    if (id) changeRoute({proposalRequest: id}, {replace:true});
     else setError("Couldn’t request milestones. Your draft is still here. Try again.");
   }
 

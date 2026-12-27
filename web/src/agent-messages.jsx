@@ -21,7 +21,8 @@ const receiptLabels = {
 };
 const formatTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const formatDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const pageSize = 25;
+// The receipt endpoint accepts up to 100 message IDs per request.
+const receiptBatchSize = 100;
 
 function timestamp(value) {
   if (value == null) return null;
@@ -153,8 +154,8 @@ function useMessageHistory({ api, path, mailbox, revision, connected, selected }
       const keepHistory = pending || sameWindow;
       const olderIds = keepHistory ? previous.messages.filter(item => !incoming.has(item.id)).map(item => item.id) : [];
       const refreshes = [];
-      for (let i = 0; i < olderIds.length; i += pageSize) {
-        refreshes.push(get(params(mailbox, [["ids", olderIds.slice(i, i + pageSize).join(",")]])));
+      for (let i = 0; i < olderIds.length; i += receiptBatchSize) {
+        refreshes.push(get(params(mailbox, [["ids", olderIds.slice(i, i + receiptBatchSize).join(",")]])));
       }
       const [receipts, focus] = await Promise.all([
         Promise.all(refreshes),

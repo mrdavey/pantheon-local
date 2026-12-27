@@ -286,6 +286,12 @@ fn routes_multiple_targets_shared_sources_and_platforms() -> Result<()> {
     assert_eq!(scope["package"], json!(["ubuntu-24.04", "macos-latest"]));
 
     fixture.base = common::git(&repo, &["rev-parse", "HEAD"])?;
+    fixture.commit(".github/workflows/release.yml", "release handoff")?;
+    let scope: Value = serde_json::from_str(&fixture.plan()?["scope"])?;
+    assert_eq!(scope["tests"], json!(["test:ci"]));
+    assert_eq!(scope["package"], json!(["macos-latest"]));
+
+    fixture.base = common::git(&repo, &["rev-parse", "HEAD"])?;
     fixture.commit("tests/browser/mod.rs", "// shared ChromeDriver client")?;
     let scope: Value = serde_json::from_str(&fixture.plan()?["scope"])?;
     assert_eq!(
@@ -340,6 +346,74 @@ fn discovers_new_cargo_targets_and_handles_removals_and_unknown_inputs() -> Resu
     fixture.commit("future-tool.config", "unknown")?;
     let scope: Value = serde_json::from_str(&fixture.plan()?["scope"])?;
     assert_eq!(scope["lint"], json!(["*"]));
+    Ok(())
+}
+
+#[test]
+fn publication_rechecks_downloaded_bytes_and_sends_only_the_verified_pair() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let workflow = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml");
+    let release: Value = serde_saphyr::from_str(&fs::read_to_string(workflow)?)?;
+    let script = common::rows(&release["jobs"]["publish"]["steps"])
+        .iter()
+        .find_map(|step| step["run"].as_str())
+        .expect("missing publication command");
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let dist = root.join("dist");
+    fs::create_dir(&dist)?;
+    // Run the workflow with only local checksum tools and an offline release recorder.
+    for tool in ["shasum", "cmp"] {
+        std::os::unix::fs::symlink(Path::new("/usr/bin").join(tool), root.join(tool))?;
+    }
+    let gh = root.join("gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+if [ "$2" = view ]; then [ "$EXISTS" = yes ]; exit $?; fi
+printf '%s\n' "$@" > "$RECEIPT"
+"#,
+    )?;
+    fs::set_permissions(gh, fs::Permissions::from_mode(0o755))?;
+    let receipt = root.join("receipt");
+    let publish = |existing: &str| {
+        Command::new("/bin/bash")
+            .args(["-eo", "pipefail", "-c", script])
+            .current_dir(root)
+            .env_clear()
+            .env("PATH", root)
+            .env("GITHUB_REF_NAME", "v1.2.3")
+            .env("ARTIFACT_ID", "42")
+            .env("EXISTS", existing)
+            .env("RECEIPT", &receipt)
+            .output()
+    };
+    let name = "pantheon-local-darwin-arm64.tar.gz";
+    let digest = hex::encode(Sha256::digest(b"verified"));
+    fs::write(
+        dist.join(format!("{name}.sha256")),
+        format!("{digest}  {name}\n"),
+    )?;
+    fs::write(dist.join(name), "different")?;
+    assert!(!publish("yes")?.status.success());
+    assert!(!receipt.exists());
+    fs::write(dist.join(name), "verified")?;
+    fs::write(dist.join("pantheon-local-unrelated"), "not a release asset")?;
+    for (existing, operation) in [("no", "create"), ("yes", "upload")] {
+        let result = publish(existing)?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let args = fs::read_to_string(&receipt)?;
+        let args: Vec<_> = args.lines().collect();
+        assert_eq!(&args[..3], &["release", operation, "v1.2.3"]);
+        assert_eq!(&args[3..5], &[name, &format!("{name}.sha256")]);
+        assert!(!args.iter().any(|arg| arg.contains("unrelated")));
+        fs::remove_file(&receipt)?;
+    }
     Ok(())
 }
 

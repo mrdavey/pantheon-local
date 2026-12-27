@@ -36,7 +36,9 @@ fn main() -> Result<()> {
                     ensure!(!marker("unavailable").exists(), "status unavailable");
                     let status = fs::read_to_string(&live)?;
                     let recover = marker("recover-after-read").exists();
-                    if recover || marker("degrade-after-read").exists() {
+                    if marker("replace-after-read").exists() {
+                        fs::rename(marker("replace-after-read"), &live)?;
+                    } else if recover || marker("degrade-after-read").exists() {
                         let mut receipt: Value = serde_json::from_str(&status)?;
                         receipt["healthy"] = json!(recover);
                         fs::write(&live, serde_json::to_vec(&receipt)?)?;

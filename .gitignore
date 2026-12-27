@@ -1,5 +1,6 @@
 .codex/implementation-plans/
 /bin/
+/releases/
 /target/
 /web/dist/
 node_modules/

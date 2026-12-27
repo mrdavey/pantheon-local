@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 
 struct Client<'a, F> {
     reader: BufReader<ChildStdout>,
@@ -11,6 +12,7 @@ struct Client<'a, F> {
     id: u64,
     cost_before_prompt: Option<f64>,
     current_model: Option<String>,
+    loaded_children: HashMap<String, Value>,
 }
 impl<F: Fn(Value)> Client<'_, F> {
     fn send(&mut self, v: Value) -> Result<()> {
@@ -37,8 +39,36 @@ impl<F: Fn(Value)> Client<'_, F> {
         }
         Ok(reply)
     }
+    // A replayed announcement can be the only evidence of a live child's parent.
+    // Restore its ancestry on first use, without reviving historical activity.
+    fn remember_child(&mut self, params: &Value) {
+        use crate::agent_log::{key, label};
+        let update = &params["update"];
+        if let Some(parent) = key(&params["sessionId"])
+            && let Some(child) = key(&update["sessionId"])
+            && child != self.session
+            && child != parent
+        {
+            self.loaded_children.entry(child.into()).or_insert_with(|| {
+                json!({"sessionId":parent,"update":{"sessionUpdate":"subagent_update",
+                    "sessionId":child,"title":label(&update["title"]),"description":label(&update["description"])}})
+            });
+        }
+    }
+    fn restore_ancestry(&mut self, session: &str) {
+        let mut ancestors = Vec::new();
+        let mut id = session.to_owned();
+        while let Some(params) = self.loaded_children.remove(&id) {
+            id = field(&params, "sessionId").to_owned();
+            ancestors.push(params);
+        }
+        for params in ancestors.into_iter().rev() {
+            (self.emit)(json!({"type":"subagent_update","session":self.session,"raw":params}));
+        }
+    }
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         let prompting = method == "session/prompt";
+        let loading = method == "session/load";
         self.id += 1;
         self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))?;
         let mut buf = Vec::new();
@@ -50,6 +80,17 @@ impl<F: Fn(Value)> Client<'_, F> {
                 continue;
             };
             if let Some(method) = event["method"].as_str() {
+                let session = field(&event["params"], "sessionId");
+                let replay = loading && method == "session/update" && event["id"].is_null();
+                if !replay && !self.loaded_children.is_empty() {
+                    if session != self.session {
+                        self.restore_ancestry(session);
+                    }
+                    let update = &event["params"]["update"];
+                    if update["sessionUpdate"] == "subagent_update" {
+                        self.restore_ancestry(field(update, "sessionId"));
+                    }
+                }
                 if !event["id"].is_null() {
                     let mut response = json!({"jsonrpc":"2.0","id":event["id"]});
                     if method == "session/request_permission" {
@@ -90,6 +131,14 @@ impl<F: Fn(Value)> Client<'_, F> {
                                 json!({"type":"usage","model":self.current_model,"cost_usd":amount-start}),
                             );
                         }
+                    }
+                    // session/load replays history before its response. Keep the
+                    // cost baseline above, but never stream old messages again.
+                    if replay {
+                        if kind == "subagent_update" {
+                            self.remember_child(&event["params"]);
+                        }
+                        continue;
                     }
                     let parent_update = event["params"]["sessionId"]
                         .as_str()
@@ -414,6 +463,7 @@ pub(super) fn exchange(
         id: 0,
         cost_before_prompt: field(r, "session").is_empty().then_some(0.0),
         current_model: None,
+        loaded_children: HashMap::new(),
     };
     let init=c.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{"subagents":{}},"clientInfo":{"name":"local-swarm","version":env!("CARGO_PKG_VERSION")}}))?;
     let mut params = json!({"cwd":r["dir"],"mcpServers":[]});
@@ -569,6 +619,39 @@ fn usage_receipt(usage: &Value, prior: Option<&Value>, resumed: bool) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_history_stays_out_of_live_chat_and_child_logs() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let program = crate::test_examples::native_fixture(dir, "mock-acp-history")?;
+        let request = json!({"profile":{"kind":"hermes","executable":program},
+            "role":"chat","session":"root","dir":dir,"prompt":"Follow up"});
+        let events = std::sync::Mutex::new(Vec::new());
+        let result = super::super::run(&request, None, |event| events.lock().unwrap().push(event));
+        assert_eq!(result["text"], r#"{"reply":"new answer"}"#);
+        let mut chat = crate::chat_stream::Writer::create(dir)?;
+        let mut agents = crate::agent_log::Recorder::new(dir, &request);
+        let mut costs = vec![];
+        for mut event in events.into_inner().unwrap() {
+            if !agents.event(&mut event)? {
+                chat.event(&event)?;
+                if event["type"] == "usage" {
+                    costs.push(event["cost_usd"].clone());
+                }
+            }
+        }
+        assert_eq!(crate::chat_stream::preview(dir)?, "new answer");
+        assert_eq!(costs, [json!(0.5)]);
+        let children: Value = serde_json::from_slice(&fs::read(dir.join("agents.json"))?)?;
+        assert!(children.get("old").is_none());
+        assert_eq!(children["review"]["parent"], "team");
+        assert_eq!(children["review"]["state"], "unknown");
+        let review = crate::agent_log::child_dir(dir, "review")?;
+        let output = fs::read_to_string(review.join("events.log"))?;
+        assert!(output.contains("current review") && !output.contains("old child output"));
+        Ok(())
+    }
 
     #[test]
     fn resumed_usage_counts_only_the_current_turn() {

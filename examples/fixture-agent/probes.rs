@@ -284,6 +284,53 @@ pub(super) fn run(name: &str, args: &[String]) -> Result<()> {
                 json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}})
             );
         }
+        "mock-acp-history" => {
+            let init = next(&mut input)?;
+            ensure!(init["method"] == "initialize");
+            println!(
+                "{}",
+                json!({"id":init["id"],"result":{"agentCapabilities":{"loadSession":true}}})
+            );
+            let load = next(&mut input)?;
+            ensure!(load["method"] == "session/load" && load["params"]["sessionId"] == "root");
+            let update = |session: &str, change: Value| {
+                println!(
+                    "{}",
+                    json!({"method":"session/update","params":{"sessionId":session,"update":change}})
+                );
+            };
+            let chunk = |session: &str, reply: &str| {
+                update(
+                    session,
+                    json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":json!({"reply":reply}).to_string()}}),
+                );
+            };
+            let usage = |amount: f64| {
+                update(
+                    "root",
+                    json!({"sessionUpdate":"usage_update","cost":{"currency":"USD","amount":amount}}),
+                );
+            };
+            chunk("root", "old answer");
+            for (parent, child) in [("root", "old"), ("root", "team"), ("team", "review")] {
+                update(
+                    parent,
+                    json!({"sessionUpdate":"subagent_update","sessionId":child,"title":child,"state":{"state":"running"}}),
+                );
+                chunk(child, "old child output");
+            }
+            usage(2.0);
+            println!("{}", json!({"id":load["id"],"result":{}}));
+            let prompt = next(&mut input)?;
+            ensure!(prompt["method"] == "session/prompt");
+            chunk("review", "current review");
+            chunk("root", "new answer");
+            usage(2.5);
+            println!(
+                "{}",
+                json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}})
+            );
+        }
         "mock-acp" | "mock-desktop-acp" => {
             let fresh = name == "mock-desktop-acp";
             if fresh {

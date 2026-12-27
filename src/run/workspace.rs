@@ -31,7 +31,7 @@ pub(super) fn create(run: &mut Value, project: &Path) -> Result<tempfile::TempDi
     Ok(directory)
 }
 
-fn trash_workspace(run: &Value, folder: &Path) -> Result<()> {
+fn owned_folder_exists(run: &Value, folder: &Path) -> Result<bool> {
     let project = project::subdir(
         Path::new(s(&run["repo"], "Root")),
         s(&run["repo"], "Subdir"),
@@ -40,14 +40,14 @@ fn trash_workspace(run: &Value, folder: &Path) -> Result<()> {
     let token = s(run, "worker_folder_token");
     ensure!(
         folder.parent() == Some(project.as_path())
-            && Path::new(s(run, "working_folder")) == project
+            && (run["worker_folder"].is_null() || Path::new(s(run, "working_folder")) == project)
             && (folder == project.join(&name)
                 || (!token.is_empty() && folder == project.join(format!("{name} {token}")))),
         "the saved worker folder does not match this project and run"
     );
     let metadata = match folder.symlink_metadata() {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
     ensure!(metadata.is_dir(), "the worker folder has been replaced");
@@ -60,6 +60,31 @@ fn trash_workspace(run: &Value, folder: &Path) -> Result<()> {
             && fs::read(ignore)? == expected.as_bytes(),
         "the worker folder or its ownership marker has changed"
     );
+    Ok(true)
+}
+
+pub(super) fn check_folder(run: &Value, folder: &Path) -> Result<()> {
+    ensure!(
+        owned_folder_exists(run, folder)?,
+        "the worker folder is missing"
+    );
+    Ok(())
+}
+
+// A follow-up may start before cleanup retries or after it kept a folder.
+// Leave the old tasks' paths intact and allocate a fresh folder on demand.
+pub(super) fn detach_landed_folder(run: &mut Value) {
+    if run["state"] == "landed" && run["worker_folder"].is_string() {
+        run["worker_folder"] = Value::Null;
+        run["worker_folder_token"] = Value::Null;
+        run["worker_cleanup_error"] = Value::Null;
+    }
+}
+
+fn trash_workspace(run: &Value, folder: &Path) -> Result<()> {
+    if !owned_folder_exists(run, folder)? {
+        return Ok(());
+    }
     ensure!(
         project::git(
             s(&run["repo"], "Root"),
@@ -88,6 +113,27 @@ fn trash_workspace(run: &Value, folder: &Path) -> Result<()> {
 }
 
 impl Engine {
+    pub(super) fn check_worker_workspace(&self, run: &Value, dir: &str) -> Result<()> {
+        let parent = Path::new(dir)
+            .parent()
+            .context("missing worker checkout path")?;
+        // Earlier project-side runs stored the worker folder in working_folder.
+        // Older still, checkouts were kept under the private run directory.
+        if let Some(folder) = run["worker_folder"]
+            .as_str()
+            .or(run["working_folder"].as_str())
+        {
+            ensure!(parent == Path::new(folder), "worker checkout has moved");
+            check_folder(run, parent)?;
+        } else if run["repo"]["Root"].is_string() {
+            ensure!(
+                parent == self.root(run).join("work"),
+                "worker checkout has moved"
+            );
+        }
+        project::check_private_clone(dir, "worker")
+    }
+
     pub(super) fn cleanup_landed_workspace(&self, run: &mut Value) -> Result<()> {
         let Some(path) = run["worker_folder"].as_str() else {
             return Ok(());
@@ -112,8 +158,7 @@ impl Engine {
                 task["workspace"] = Value::Null;
             }
         }
-        run["worker_folder"] = Value::Null;
-        run["worker_folder_token"] = Value::Null;
+        detach_landed_folder(run);
         self.save(run, "worker-folder-cleaned")
     }
 }

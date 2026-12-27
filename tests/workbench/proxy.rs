@@ -30,7 +30,10 @@ pub enum Once {
     ProjectCasesFailure,
     MailFailure,
     SnapshotRace,
+    RevisedPlan,
     CombinationRace,
+    LostMessageResponse,
+    RunReadFailure,
 }
 #[derive(Clone)]
 struct Forward {
@@ -46,9 +49,10 @@ struct Control {
     cursor: Option<i64>,
     first_poll: Option<i64>,
     mail: Option<MailFixture>,
-    activity: Option<ActivityGate>,
+    page: Option<PageGate>,
 }
-struct ActivityGate {
+struct PageGate {
+    endpoint: &'static str,
     received: mpsc::Sender<()>,
     release: oneshot::Receiver<()>,
 }
@@ -98,10 +102,11 @@ impl Proxy {
     pub fn inject(&self, once: Once) {
         self.control.lock().unwrap().pending.push(once);
     }
-    pub fn hold_activity(&self) -> (mpsc::Receiver<()>, oneshot::Sender<()>) {
+    pub fn hold_page(&self, endpoint: &'static str) -> (mpsc::Receiver<()>, oneshot::Sender<()>) {
         let (received, started) = mpsc::channel();
         let (release, released) = oneshot::channel();
-        self.control.lock().unwrap().activity = Some(ActivityGate {
+        self.control.lock().unwrap().page = Some(PageGate {
+            endpoint,
             received,
             release: released,
         });
@@ -143,17 +148,17 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
     let bytes = to_bytes(body, 4 << 20).await?;
     let cmd: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let path = parts.uri.path();
-    if path.ends_with("/activity")
-        && parts
-            .uri
-            .query()
-            .is_some_and(|query| query.contains("sort="))
-    {
-        let activity = st.control.lock().unwrap().activity.take();
-        if let Some(gate) = activity {
-            let _ = gate.received.send(());
-            let _ = gate.release.await;
-        }
+    let page = st.control.lock().unwrap().page.take_if(|gate| {
+        path.ends_with(gate.endpoint)
+            && (gate.endpoint != "/activity"
+                || parts
+                    .uri
+                    .query()
+                    .is_some_and(|query| query.contains("sort=")))
+    });
+    if let Some(gate) = page {
+        let _ = gate.received.send(());
+        let _ = gate.release.await;
     }
     let injection = {
         let mut control = st.control.lock().unwrap();
@@ -179,7 +184,9 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
                             .query()
                             .is_some_and(|query| query.split('&').any(|pair| pair == "view=raw"))
                 }
-                Once::SnapshotFailure | Once::SnapshotRace => path == "/api/snapshot",
+                Once::SnapshotFailure | Once::SnapshotRace | Once::RevisedPlan => {
+                    path == "/api/snapshot"
+                }
                 Once::InitialSelection | Once::MoreInitialFiles => {
                     path == "/api/pick-initial-files"
                 }
@@ -194,6 +201,16 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
                 Once::EvidenceFailure => path.contains("/evidence/"),
                 Once::MailFailure => path.ends_with("/messages"),
                 Once::CombinationRace => parts.method == "POST" && cmd["kind"] == "combine",
+                Once::LostMessageResponse => {
+                    parts.method == "POST"
+                        && matches!(cmd["kind"].as_str(), Some("chat" | "propose-milestones"))
+                }
+                Once::RunReadFailure => {
+                    parts.method == "GET"
+                        && path
+                            .strip_prefix("/api/runs/")
+                            .is_some_and(|id| !id.contains('/'))
+                }
             })
             .map(|i| control.pending.remove(i))
     };
@@ -218,6 +235,7 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
             | Once::EvidenceFailure
             | Once::ProjectCasesFailure
             | Once::MailFailure
+            | Once::RunReadFailure
             | Once::DestinationsFailure,
         ) => {
             return Ok(reply(
@@ -290,6 +308,12 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
     let code = res.status();
     let headers = res.headers().clone();
     let body = res.bytes().await?;
+    if code.is_success() && injection == Some(Once::LostMessageResponse) {
+        return Ok(reply(
+            StatusCode::BAD_GATEWAY,
+            json!({"error":"Response lost"}),
+        ));
+    }
     if path == "/api/events" && code.is_success() {
         let control = st.control.lock().unwrap();
         if let Some(mail) = &control.mail {
@@ -304,11 +328,32 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
             return Ok(reply(code, json!(events)));
         }
     }
-    if matches!(injection, Some(Once::SnapshotRace | Once::MissingGit)) {
+    if matches!(
+        injection,
+        Some(Once::SnapshotRace | Once::MissingGit | Once::RevisedPlan)
+    ) {
         let mut data: Value = serde_json::from_slice(&body)?;
         if injection == Some(Once::MissingGit) {
             data["git"] = json!(false);
             data["profiles"]["codex"]["state"] = json!("sign-in-unknown");
+        } else if injection == Some(Once::RevisedPlan) {
+            // Simulate a saved revision with stale top-level text and the real open question ID.
+            let run = &mut data["runs"][0];
+            run["question"] = json!("Which layout?");
+            run["inbox"][0]["revision"] = json!(2);
+            run["inbox"][0]["choices"] = json!([
+                "ISO dates",
+                "US dates",
+                "Use each customer’s preferred date format and time zone for all exported records"
+            ]);
+            let inbox = run["inbox"]
+                .as_array_mut()
+                .context("missing plan question")?;
+            inbox.insert(
+                0,
+                json!({"id":"old-plan","source":"plan","state":"superseded",
+                    "text":"Which layout?","revision":1,"blocking":true}),
+            );
         } else {
             st.control.lock().unwrap().cursor = data["cursor"].as_i64();
             let id = data["runs"][0]["id"]

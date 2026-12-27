@@ -10,6 +10,7 @@ use std::{
 
 pub mod launcher;
 pub mod mail;
+use crate::run::release::Reservation;
 use launcher::RunSummary;
 
 pub struct Store(Mutex<Database>);
@@ -23,11 +24,21 @@ struct Database {
 struct Schedule {
     active: HashSet<String>,
     measuring: HashSet<String>,
+    reservations: HashMap<String, Vec<Reservation>>,
 }
 
 impl Schedule {
     fn update(&mut self, id: &str, run: &Value) {
         self.remove(id);
+        // A stopped run can still own a destination. Keep its reservation
+        // independent of whether it needs a scheduling tick.
+        let reservations: Vec<_> = crate::run::a(&run["releases"])
+            .iter()
+            .filter_map(Reservation::from_entry)
+            .collect();
+        if !reservations.is_empty() {
+            self.reservations.insert(id.into(), reservations);
+        }
         if scheduled(run) {
             self.active.insert(id.into());
             if !crate::run::a(&run["input"]["recipe"]["cases"]).is_empty()
@@ -43,6 +54,7 @@ impl Schedule {
     fn remove(&mut self, id: &str) {
         self.active.remove(id);
         self.measuring.remove(id);
+        self.reservations.remove(id);
     }
 }
 
@@ -138,6 +150,7 @@ impl Store {
             summaries.insert(summary.id.clone(), summary);
             schedule.update(r["id"].as_str().context("missing run ID")?, &r);
             let indexed = crate::run::failure_log::index_completed(&mut r);
+            let plan_question = crate::run::experiment::recover_plan_question(&mut r);
             let answers = crate::run::mailbox::recover_answers(&mut r, |run, message, from| {
                 Ok(mail::linked_reply(&tx, run, message, from)?.map(|(_, text)| text))
             })?;
@@ -145,11 +158,13 @@ impl Store {
             if retry_cleanup {
                 r["worker_cleanup_error"] = Value::Null;
             }
-            if indexed || answers || retry_cleanup {
+            if indexed || answers || retry_cleanup || plan_question {
                 recovered.push((
                     r,
                     if answers {
                         "mail-answers-recovered"
+                    } else if plan_question {
+                        "planning-question-recovered"
                     } else if indexed {
                         "indexed-recovery-history"
                     } else {
@@ -262,6 +277,23 @@ impl Store {
             .measuring
             .iter()
             .any(|other| other != id))
+    }
+
+    pub(crate) fn destination_busy(&self, entry: &Value) -> Result<bool> {
+        Ok(self
+            .lock()?
+            .schedule
+            .reservations
+            .values()
+            .flatten()
+            .any(|owner| owner.blocks(entry)))
+    }
+
+    // The daemon serializes ticks and commands. Every committed save and
+    // startup rebuilds this entry, so parking never changes durable state.
+    pub(crate) fn park(&self, id: &str) -> Result<()> {
+        self.lock()?.schedule.active.remove(id);
+        Ok(())
     }
 
     pub fn scheduled_runs(&self) -> Result<Vec<Value>> {
@@ -476,6 +508,38 @@ mod tests {
         assert!(db.other_run_measuring("second")?);
         db.save(&mut run, "received", &[])?;
         assert!(!db.other_run_measuring("second")?);
+        Ok(())
+    }
+
+    #[test]
+    fn destination_reservations_follow_commits_across_restarts_and_holds() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut run = json!({"id":"owner","state":"stopped","project":"p",
+            "releases":[{"id":"first","state":"uncertain","destination":"prod"}]});
+        let peer = json!({"id":"second","state":"built","destination":"prod"});
+        let db = Store::open(dir.path())?;
+        db.save(&mut run, "stopped", &[])?;
+        assert!(db.destination_busy(&peer)?);
+        assert!(!db.destination_busy(&run["releases"][0])?);
+        assert!(!db.destination_busy(&json!({"id":"second","state":"built","destination":"dev"}))?);
+        drop(db);
+
+        let db = Store::open(dir.path())?;
+        assert!(db.destination_busy(&peer)?);
+        run["releases"][0]["state"] = json!("deployed");
+        assert!(
+            db.save(&mut run, "lost", &[json!({"id":"case","revision":2})])
+                .is_err()
+        );
+        assert!(db.destination_busy(&peer)?);
+        db.save(&mut run, "confirmed", &[])?;
+        assert!(!db.destination_busy(&peer)?);
+        run["releases"] = json!([{"id":"third","state":"staged","destination":"prod"}]);
+        db.save(&mut run, "staged", &[])?;
+        assert!(db.destination_busy(&peer)?);
+        run["releases"][0]["held"] = json!(true);
+        db.save(&mut run, "held", &[])?;
+        assert!(!db.destination_busy(&peer)?);
         Ok(())
     }
 

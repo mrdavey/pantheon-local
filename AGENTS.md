@@ -39,11 +39,13 @@ Keep mailbox delivery evidence tied to the receiving turn. Qualify queue recover
 
 Run-scoped worker settings and coordinator identities belong in the run’s profile snapshot. Start coordinator project work in the selected subdirectory of the private integration checkout. Recreate an empty selected subdirectory in each private execution checkout. Keep milestone clones isolated from the selected project checkout, and read implementation previews from the candidate commit.
 
-Recover scheduler errors from the latest committed run. Update the active measurement index only after a successful database commit. Start workers when planning completes. Validate and activate coordinator-proposed acceptance checks automatically. Apply suite revisions between evaluations and require passing evidence from the active suite before landing.
+Recheck the saved Git root and common directory before landing. Check private integration and worker clones before reuse. Keep agent Git context local to each clone. Retain prior pins when retrying candidate assembly and never roll back a known skipped promotion.
+
+Recover scheduler errors from the latest committed run. Update the active measurement and release reservation indexes only after a successful database commit. Wake parked runs on save and restart. Keep active turns, mail deadlines and pending external effects scheduled. Start workers when planning completes. Validate and activate coordinator-proposed acceptance checks automatically. Apply suite revisions between evaluations and require passing evidence from the active suite before landing.
 
 Keep worker escalations in coordinator review. Interactive handoffs retain the originating observation and return to the reviewer before a human question opens. Check ACP model and effort against the active session and keep corrections in the run snapshot and coordinator chat.
 
-Keep coordinator follow-ups durable and ordered. Confirm live Codex input against the exact active turn. Use the same agent identities for the message map and its paged conversation history.
+Keep coordinator follow-ups durable and ordered. Retry an unchanged chat draft with its original command ID and bind answers to the open question ID. Confirm live Codex input against the exact active turn. Use the same agent identities for the message map and its paged conversation history.
 
 Configure workspace edits for worker turns across built-in adapters. Keep the reviewed-file handoff available for merge repairs when Git metadata is protected. Preserve both assigned parents and the original clean auto-merges.
 

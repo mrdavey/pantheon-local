@@ -512,6 +512,16 @@ pub(crate) fn execute(
     capture: bool,
     deadline: Instant,
 ) -> Result<Vec<u8>> {
+    execute_with_start(cmd, input, capture, deadline, || {})
+}
+
+pub(crate) fn execute_with_start(
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    capture: bool,
+    deadline: Instant,
+    on_start: impl FnOnce(),
+) -> Result<Vec<u8>> {
     if let Some(input) = input {
         let mut f = tempfile::tempfile().context("create input file")?;
         f.write_all(input).context("write program input")?;
@@ -545,6 +555,7 @@ pub(crate) fn execute(
     }
     crate::supervisor::set_active_child_group(pgid.as_raw());
     let _group = GroupGuard(pgid);
+    on_start();
     // Command retains its configured descriptors for subsequent spawn calls.
     cmd.stdout(Stdio::null());
     let reader = socket.map(|stream| std::thread::spawn(move || read_receipt(stream, deadline)));

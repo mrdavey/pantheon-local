@@ -15,7 +15,7 @@ const OBSERVER: &str = r#"You are the Pantheon Local coordinator. Decide which o
 - {"kind":"save_case_revision","ref":"observation ID","case":{"id":"case-slug","revision":1,"scenario":"concrete input or journey","expected":"observable outcome","why":"why keep it","state":"draft"}}. To update or retire a case use its next revision and state draft or retired.
 - {"kind":"handoff_to_coordinator","ref":"observation ID","text":"specific work, prior attempts and evidence needed"}. Queue a turn in interactive coordinator chat when that session may have an authorized browser, connector or context this review lacks. Use this when a developer asks the coordinator to take over. The result returns to this review. Never ask the human to relay messages between sessions. Respect permission denials and require human intervention for sign-in, consent and operations outside existing authority. Copy authentication URLs exactly from the originating evidence.
 - {"kind":"ask","ref":"observation ID","question":{"text":"your focused question","choices":[],"tasks":[],"blocking":true}}. Include affected task IDs when applicable. An empty task list blocks selection when blocking is true.
-- {"kind":"update_question","ref":"question ID","question":{"text":"updated focused question","choices":[],"blocking":true}} or {"kind":"close_question","ref":"question ID"}.
+- {"kind":"update_question","ref":"question ID","question":{"text":"updated focused question","choices":[],"blocking":true}} or {"kind":"close_question","ref":"question ID"}. You can revise a planning question, but only the developer can answer it.
 - {"kind":"reply_to_worker","ref":"task ID","text":"answer from the known decisions"}.
 - {"kind":"message_worker","ref":"task ID","text":"specific handoff for this worker's next turn"}. Use this to pass an interface decision or dependency finding to another active milestone. It does not resolve a question.
 - {"kind":"message_workers","to":["task ID"],"text":"decision for these milestones","required":false}. Set required only when the affected workers must review this change before handoff.
@@ -252,7 +252,7 @@ fn delegate(r: &mut Value, action: &Value) -> Result<()> {
             }
         }
     }
-    validate_tasks(&added, a(&r["tasks"]), &r["input"]["workers"])?;
+    validate_tasks(r, &added, a(&r["tasks"]))?;
     for t in &added {
         ensure!(
             parent.is_empty() || !inherits_cycle(a(&r["tasks"]), &added, s(t, "id"), parent),
@@ -299,7 +299,7 @@ fn revise_milestone(r: &mut Value, action: &Value) -> Result<()> {
         .filter(|t| t["id"] != target)
         .cloned()
         .collect::<Vec<_>>();
-    validate_tasks(std::slice::from_ref(&new), &others, &r["input"]["workers"])?;
+    validate_tasks(r, std::slice::from_ref(&new), &others)?;
     // Include implicit child-to-parent integration edges in the cycle check.
     for child in &others {
         let parent = s(child, "parent");
@@ -329,7 +329,7 @@ fn revise_milestone(r: &mut Value, action: &Value) -> Result<()> {
 fn repair_or_combine(r: &mut Value, act: &Value) -> Result<()> {
     let tasks = a(&act["tasks"]);
     ensure!(tasks.len() == 1, "expected one repair milestone");
-    validate_tasks(tasks, a(&r["tasks"]), &r["input"]["workers"])?;
+    validate_tasks(r, tasks, a(&r["tasks"]))?;
     let mut t = tasks[0].clone();
     ensure!(
         a(&t["depends"]).is_empty() && s(&t, "alternative").is_empty(),
@@ -364,8 +364,10 @@ fn repair_or_combine(r: &mut Value, act: &Value) -> Result<()> {
             s(&t, "goal"),
             s(combo, "goal")
         ));
+        super::mailbox::close_round(r);
+        super::workspace::detach_landed_folder(r);
         r["round"] = json!(num(&r["round"]) + 1);
-        r["round_started"] = json!(chrono::Utc::now());
+        r["round_started"] = json!(jiff::Timestamp::now());
         r["task_start"] = json!(a(&r["tasks"]).len());
         archive_selection(r);
         r["state"] = json!("working");
@@ -415,6 +417,43 @@ fn preserve_login_links(question: &str, evidence: &[&str]) -> String {
     result
 }
 
+fn awaiting_plan_answer(r: &Value) -> bool {
+    r["state"] == "question"
+        || (r["state"] == "stopped" && super::commands::resume_phase(r) == "question")
+}
+
+// Older reviews could close the only planning question or leave its old text on the run.
+pub(crate) fn recover_plan_question(r: &mut Value) -> bool {
+    if !awaiting_plan_answer(r) {
+        return false;
+    }
+    let Some(i) = a(&r["inbox"]).iter().rposition(|q| q["source"] == "plan") else {
+        return false;
+    };
+    let q = &r["inbox"][i];
+    if s(q, "text").is_empty() {
+        return false;
+    }
+    match s(q, "state") {
+        "closed" => {
+            let mut next = q.clone();
+            next["id"] = json!(uid());
+            next["state"] = json!("open");
+            next["revision"] = json!(num(&q["revision"]) + 1);
+            next["blocking"] = json!(true);
+            next["tasks"] = json!([]);
+            r["question"] = next["text"].clone();
+            push(&mut r["inbox"], next);
+        }
+        "open" if r["question"] != q["text"] || q["blocking"] != true => {
+            r["question"] = q["text"].clone();
+            r["inbox"][i]["blocking"] = json!(true);
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn inbox(r: &mut Value, act: &Value, batch: &[Value]) -> Result<()> {
     let id = s(act, "ref");
     let kind = s(act, "kind");
@@ -426,6 +465,10 @@ fn inbox(r: &mut Value, act: &Value, batch: &[Value]) -> Result<()> {
         ensure!(
             r["inbox"][i]["state"] == "open",
             "question already resolved"
+        );
+        ensure!(
+            r["inbox"][i]["source"] != "plan" || !awaiting_plan_answer(r),
+            "the planner is waiting for the developer's answer"
         );
         r["inbox"][i]["state"] = json!("closed");
         return Ok(());
@@ -519,6 +562,11 @@ fn inbox(r: &mut Value, act: &Value, batch: &[Value]) -> Result<()> {
         }
     }
     q["text"] = json!(preserve_login_links(s(&q, "text"), &evidence));
+    if q["source"] == "plan" {
+        q["blocking"] = json!(true);
+        q["tasks"] = json!([]);
+        r["question"] = q["text"].clone();
+    }
     q["state"] = json!("open");
     q["id"] = json!(uid());
     q["answer"] = json!("");
@@ -1107,7 +1155,7 @@ pub(super) fn expire_host_requests(r: &mut Value) {
 
 fn recheck_candidate(r: &mut Value, id: &str, reason: &str) -> Result<()> {
     ensure!(
-        matches!(s(r, "state"), "blocked" | "review")
+        matches!(s(r, "state"), "evaluating" | "blocked" | "review")
             && r["recipe_approved"] == true
             && !super::commands::suite_in_use(r)
             && r["combination"].is_null()
@@ -1181,10 +1229,7 @@ pub fn command(r: &mut Value, act: &Value) -> Result<bool> {
                 "use the pinned host verification approval"
             );
             record_answer(r, i, note);
-            if r["inbox"][i]["source"] == "plan"
-                && (r["state"] == "question"
-                    || (r["state"] == "stopped" && super::commands::resume_phase(r) == "question"))
-            {
+            if r["inbox"][i]["source"] == "plan" && awaiting_plan_answer(r) {
                 r["answer"] = json!(note);
                 r["question"] = json!("");
                 if r["state"] == "stopped" {

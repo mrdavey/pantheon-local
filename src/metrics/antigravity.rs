@@ -1,7 +1,6 @@
 //! Antigravity's ACP usage notifications describe context occupancy. Its local
 //! transcript includes consumed tokens per model call while a prompt runs.
 use super::*;
-use chrono::DateTime;
 use std::{
     env,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
@@ -46,7 +45,7 @@ struct Step {
     #[serde(rename = "type")]
     kind: String,
     step_index: u64,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     model: Option<String>,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
@@ -88,7 +87,7 @@ fn transcript(
         let Ok(step) = serde_json::from_slice::<Step>(&line) else {
             continue;
         };
-        let at = step.created_at.timestamp_millis();
+        let at = step.created_at.as_millisecond();
         if truncated_prefix {
             // The first prompt could have fallen outside the read window.
             if at >= started_second {
@@ -293,7 +292,9 @@ mod tests {
         assert!(transcript_path(home, "../../another/session").is_none());
         fs::create_dir_all(path.parent().unwrap())?;
         let mut file = fs::File::create(path)?;
-        let started = DateTime::parse_from_rfc3339("2026-11-27T13:17:00.755Z")?.timestamp_millis();
+        let started = "2026-11-27T13:17:00.755Z"
+            .parse::<Timestamp>()?
+            .as_millisecond();
         let user = |index, time| json!({"type":"USER_INPUT","step_index":index,"created_at":time});
         let call = |index, time, input, cached, output| {
             json!({"type":"PLANNER_RESPONSE","step_index":index,"created_at":time,

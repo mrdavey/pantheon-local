@@ -34,11 +34,11 @@ pub struct Recorder<'a> {
     codex: codex::Archive,
 }
 
-fn key(value: &Value) -> Option<&str> {
+pub(crate) fn key(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.is_empty() && s.len() <= 100)
 }
 
-fn label(value: &Value) -> Option<String> {
+pub(crate) fn label(value: &Value) -> Option<String> {
     value
         .as_str()
         .filter(|s| !s.trim().is_empty())

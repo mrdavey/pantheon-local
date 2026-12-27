@@ -2,7 +2,7 @@
 //! output from those rollouts while the supervising turn owns the process.
 use super::{Recorder, key, label};
 use anyhow::Result;
-use chrono::{DateTime, Local, Utc};
+use jiff::{Timestamp, tz::TimeZone};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -16,7 +16,7 @@ pub(super) struct Archive {
     results: HashMap<String, String>,
     root: Option<PathBuf>,
     parent: Option<(String, BufReader<File>)>,
-    since: DateTime<Utc>,
+    since: Timestamp,
 }
 
 impl Archive {
@@ -45,7 +45,7 @@ impl Archive {
             results: HashMap::new(),
             root,
             parent,
-            since: Utc::now(),
+            since: Timestamp::now(),
         }
     }
 }
@@ -75,10 +75,13 @@ pub(crate) fn open_rollout(root: &Path, session: &str) -> Option<File> {
         return None;
     }
     let millis = i64::from_str_radix(&session[..13].replace('-', ""), 16).ok()?;
-    let created = DateTime::from_timestamp_millis(millis)?;
+    let created = Timestamp::from_millisecond(millis).ok()?;
     let suffix = format!("-{session}.jsonl");
-    let local = created.with_timezone(&Local).format("%Y/%m/%d").to_string();
-    let utc = created.format("%Y/%m/%d").to_string();
+    let local = created
+        .to_zoned_datetime(TimeZone::system())
+        .strftime("%Y/%m/%d")
+        .to_string();
+    let utc = created.strftime("%Y/%m/%d").to_string();
     for day in [local, utc] {
         let entries = fs::read_dir(root.join("sessions").join(day)).ok();
         if let Some(entry) = entries.into_iter().flatten().flatten().find(|e| {
@@ -236,7 +239,7 @@ impl Recorder<'_> {
                 && record["payload"]["type"] == "collab_agent_spawn_end"
                 && record["timestamp"]
                     .as_str()
-                    .and_then(|stamp| stamp.parse::<DateTime<Utc>>().ok())
+                    .and_then(|stamp| stamp.parse::<Timestamp>().ok())
                     .is_some_and(|stamp| stamp >= self.codex.since)
             {
                 self.codex_spawn(&session, None, &record["payload"])?;
@@ -271,7 +274,7 @@ impl Recorder<'_> {
         let time = &record["timestamp"];
         if time
             .as_str()
-            .and_then(|stamp| stamp.parse::<DateTime<Utc>>().ok())
+            .and_then(|stamp| stamp.parse::<Timestamp>().ok())
             .is_some_and(|stamp| stamp < self.codex.since)
         {
             return Ok(());
@@ -378,8 +381,8 @@ mod tests {
         let mut capture = Recorder::new(job.path(), &request);
         capture.event(&mut json!({"type":"thread.started","session":"main"}))?;
         capture.codex.root = Some(home.path().into());
-        let time = Utc::now();
-        let hex = format!("{:012x}", time.timestamp_millis());
+        let time = Timestamp::now();
+        let hex = format!("{:012x}", time.as_millisecond());
         let session = |n| format!("{}-{}-7000-8000-{:012x}", &hex[..8], &hex[8..], n);
         let child = session(1);
         let nested = session(2);
@@ -387,7 +390,7 @@ mod tests {
         let dir = home
             .path()
             .join("sessions")
-            .join(time.format("%Y/%m/%d").to_string());
+            .join(time.strftime("%Y/%m/%d").to_string());
         fs::create_dir_all(&dir)?;
         let rollout = |id: &str, parent: &str| -> Result<File> {
             let mut file = File::create(dir.join(format!("rollout-fixture-{id}.jsonl")))?;

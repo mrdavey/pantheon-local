@@ -41,7 +41,7 @@ pub(super) fn record(r: &mut Value, observation: &Value) {
         _ => json!([]),
     };
     let mut report = json!({"id":observation["id"],"role":"recovery","kind":kind,"task":target,
-        "started":chrono::Utc::now().timestamp_millis(),"state":"awaiting-review","detail":observation["text"],
+        "started":jiff::Timestamp::now().as_millisecond(),"state":"awaiting-review","detail":observation["text"],
         "agent":r["input"]["coordinator"],"milestones":milestones,"source":source.map(|t| &t["id"]),
         "round":r["round"],"policy":r["policy"]});
     if let Some(t) = task {
@@ -63,7 +63,7 @@ pub(super) fn decision(r: &mut Value, id: &str, state: &str, reason: &str, turn:
     if let Some(i) = find(&r["failure_log"], id) {
         let entry = &mut r["failure_log"][i];
         entry["state"] = json!(state);
-        entry["updated"] = json!(chrono::Utc::now().timestamp_millis());
+        entry["updated"] = json!(jiff::Timestamp::now().as_millisecond());
         if state == "needs-attention" {
             entry["last_review_error"] = json!(reason);
         }

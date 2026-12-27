@@ -38,7 +38,8 @@ OWNERS = {
     "clippy": (".clippy.toml", "clippy.toml"),
     "web-check": ("scripts/ci/check-web.sh",),
     "web": ("web/*", ".npmrc"),
-    "mac-package": ("scripts/open-pantheon-local.command", ".github/workflows/release.yml"),
+    "mac-package": ("scripts/open-pantheon-local.command",),
+    "release": (".github/workflows/release.yml",),
     "package": ("scripts/package.sh", "scripts/package-files.mjs"),
     "package-verify": ("scripts/ci/verify-package.sh",),
     "unit-source": ("src/run/tests.rs",),
@@ -85,7 +86,7 @@ class Targets:
             dependencies = set().union(*(self.sources.get(f, {f}) for f in fixtures))
             self.tests[target] = sources | dependencies | runtime
             if target == "test:ci":
-                self.tests[target].add("package-verify")
+                self.tests[target].update({"package-verify", "release"})
 
     def owner(self, path):
         p = PurePosixPath(path)
@@ -141,7 +142,7 @@ class Targets:
             plan["web"] = True
         if owners & {"package", "package-verify", "cargo"}:
             plan["package"] = list(PLATFORMS)
-        elif "mac-package" in owners:
+        elif owners & {"mac-package", "release"}:
             plan["package"] = [MAC]
         if "sample" in owners:
             plan["samples"] = sorted(p for p in paths if self.owner(p) == "sample")
@@ -166,8 +167,8 @@ class Targets:
         if check == "fmt":
             return common | {"format", "cargo"}
         if check == "package":
-            launcher = {"mac-package"} if MAC in scope["package"] else set()
-            return common | launcher | {"package", "package-verify", "cargo", BIN, "archive-docs", "web",
+            mac_inputs = {"mac-package", "release"} if MAC in scope["package"] else set()
+            return common | mac_inputs | {"package", "package-verify", "cargo", BIN, "archive-docs", "web",
                              "sample", "common", "example-helper", "webdriver",
                              "test:e2e", "test:experiments"} | self.examples
         groups = self.tests if check in {"tests", "browser"} else self.sources

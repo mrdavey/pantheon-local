@@ -1,6 +1,14 @@
 import { useMemo, useSyncExternalStore } from "react";
 
 const routeEvent = "workbench-navigation";
+let routeRevision = 0;
+window.addEventListener("popstate", () => { routeRevision++; });
+
+// A request should only close or replace the view where it was started.
+export function captureRoute() {
+  const revision = routeRevision;
+  return () => routeRevision === revision;
+}
 
 function subscribe(notify) {
   window.addEventListener("popstate", notify);
@@ -25,6 +33,7 @@ export function changeRoute(values, { reset = false, replace = false } = {}) {
   }
   if (url.search === location.search) return;
   history[replace ? "replaceState" : "pushState"](null, "", url.pathname + url.search);
+  routeRevision++;
   window.dispatchEvent(new Event(routeEvent));
 }
 

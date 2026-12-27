@@ -1,11 +1,11 @@
 //! Codex exec publishes its final thread counters on stdout. Between tool calls,
 //! recent versions also persist model-call receipts in the active thread rollout.
 use super::*;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::fs::File;
 
 pub(super) struct Rollout {
-    since: DateTime<Utc>,
+    since: Timestamp,
     file: Option<File>,
     model: Option<String>,
 }
@@ -13,7 +13,7 @@ pub(super) struct Rollout {
 impl Rollout {
     pub fn new() -> Self {
         Self {
-            since: Utc::now(),
+            since: Timestamp::now(),
             file: None,
             model: None,
         }
@@ -60,7 +60,7 @@ impl Rollout {
             };
             if record["timestamp"]
                 .as_str()
-                .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+                .and_then(|s| s.parse::<Timestamp>().ok())
                 .is_none_or(|t| t < self.since)
             {
                 continue;
@@ -149,13 +149,14 @@ mod tests {
     fn live_rollout_limits_reads_to_the_active_session_and_complete_receipts() -> Result<()> {
         let home = tempfile::tempdir()?;
         let mut tail = Rollout::new();
-        let time = Utc::now();
-        let hex = format!("{:012x}", time.timestamp_millis());
+        let time = Timestamp::now();
+        let hex = format!("{:012x}", time.as_millisecond());
         let session = format!("{}-{}-7000-8000-000000000000", &hex[..8], &hex[8..]);
-        let dir = home
-            .path()
-            .join("sessions")
-            .join(time.format("%Y/%m/%d").to_string());
+        let dir = home.path().join("sessions").join(
+            time.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y/%m/%d")
+                .to_string(),
+        );
         fs::create_dir_all(&dir)?;
         let file = dir.join(format!("rollout-fixture-{session}.jsonl"));
         let mut content = File::create(file)?;

@@ -531,14 +531,7 @@ export function Metrics({ run, api }) {
     });
   const allAgents = [...turns, ...roster];
   const window = useMemo(() => {
-    // A price lookup can settle after the run clock stops.
-    let { first, end } = bounds;
-    for (const turn of turns) {
-      if (turn.role === "pricing" && turn.samples.length) {
-        first = Math.min(first, turn.samples[0].at);
-        end = Math.max(end, turn.samples.at(-1).at);
-      }
-    }
+    const { usageStart: first, usageEnd: end } = bounds;
     const start = range === "all" ? first : Math.max(first, end - Number(range) * 60000);
     const intersects = selection && selection[0] < end && selection[1] > first;
     return {
@@ -547,7 +540,7 @@ export function Metrics({ run, api }) {
       start: intersects ? Math.max(first, selection[0]) : start,
       end: intersects ? Math.min(end, selection[1]) : end,
     };
-  }, [bounds, turns, range, selection]);
+  }, [bounds, range, selection]);
   const summary = useMemo(
     () => summarize(turns, { agent, model, role }, window.start, window.end),
     [turns, agent, model, role, window],

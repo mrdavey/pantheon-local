@@ -1,4 +1,32 @@
 use super::*;
+
+// Failed checks can be retried, so they must expire along with passing ones
+// when the work changes. Keep the original logs and failure details.
+pub(super) fn retire(r: &mut Value, new_base: Option<&str>) {
+    let round = r["round"].clone();
+    let policy = r["policy"].clone();
+    for c in r["candidates"].as_array_mut().into_iter().flatten() {
+        if c["round"] != round
+            || c["policy"] != policy
+            || new_base.is_some_and(|head| c["base"] == head)
+            || !matches!(
+                s(c, "state"),
+                "passed" | "failed" | "inconclusive" | "cancelled" | "queued"
+            )
+        {
+            continue;
+        }
+        if new_base.is_some() {
+            c["state"] = json!("stale");
+            if s(c, "detail").is_empty() {
+                c["detail"] = json!("The target moved. Rebuilding against its current head.");
+            }
+        } else {
+            c["state"] = json!("superseded");
+        }
+    }
+}
+
 fn selections(tasks: &[Value]) -> Result<Vec<Vec<String>>> {
     let tasks = &tasks[tasks
         .iter()
@@ -75,8 +103,8 @@ impl Engine {
         let mut base = work_base(r).to_owned();
         let repo = &r["repo"];
         if !s(repo, "Target").is_empty() {
-            base = project::target_head(s(repo, "Root"), s(repo, "Target"))?;
-            project::fetch(&self.integration(r), s(repo, "Root"), &base)?
+            base = saved_target_head(repo)?;
+            project::fetch(&self.integration(r)?, s(repo, "Root"), &base)?
         }
         let mut sets = selections(active(r))?;
         for ids in &mut sets {
@@ -253,6 +281,18 @@ impl Engine {
         })
     }
     pub(super) fn candidate_step(&self, r: &mut Value, control_pending: bool) -> Result<()> {
+        // Starting the next check would make a pending recheck decision
+        // invalid. Let the coordinator finish reviewing the failed attempt.
+        if control_pending
+            && a(&r["observations"]).iter().any(|event| {
+                matches!(
+                    s(event, "kind"),
+                    "eval-failed" | "eval-inconclusive" | "candidate-failed"
+                )
+            })
+        {
+            return Ok(());
+        }
         for i in 0..a(&r["candidates"]).len() {
             let c = &r["candidates"][i];
             if c["round"] != r["round"] || c["policy"] != r["policy"] {
@@ -271,7 +311,7 @@ impl Engine {
             }
             let c = c.clone();
             let candidate_dir = self.root(r).join("candidates").join(s(&c, "id"));
-            let integ = self.integration(r);
+            let integ = self.integration(r)?;
             if let Some(attempt) = c["recheck"].as_str() {
                 let path = candidate_dir.join("rechecks").join(attempt);
                 if path.exists() {
@@ -290,6 +330,12 @@ impl Engine {
             if !yes(&c["baseline"]) {
                 project::apply_commit_policy(s(&r["repo"], "Root"), &dir)?;
             }
+            // A crash after importing a merge but before saving its receipt can
+            // leave a pin behind. Reassembly may create a new merge timestamp.
+            let pin = |group: &str, sha: &str| {
+                let reference = format!("refs/swarm/{group}/{}-{sha}", s(&c, "id"));
+                project::import_commit(&integ, &dir, sha, &reference)
+            };
             for (j, id) in strings(&c["tasks"]).iter().enumerate() {
                 let t = &r["tasks"][index(&r["tasks"], id)?];
                 project::fetch(&dir, &integ, s(t, "commit"))?;
@@ -308,12 +354,7 @@ impl Engine {
                             .any(|t| t["round"] == c["round"] && t["conflict"] == c["id"]),
                         "integration repair already attempted"
                     );
-                    project::import_commit(
-                        &integ,
-                        &dir,
-                        &head,
-                        &format!("refs/swarm/conflicts/{}", s(&c, "id")),
-                    )?;
+                    pin("conflicts", &head)?;
                     let item = &mut r["candidates"][i];
                     item["state"] = json!("conflict");
                     item["detail"] = json!(paths.join(", "));
@@ -325,12 +366,7 @@ impl Engine {
                 }
             }
             let sha = project::head(&dir)?;
-            project::import_commit(
-                &integ,
-                &dir,
-                &sha,
-                &format!("refs/swarm/candidates/{}", s(&c, "id")),
-            )?;
+            pin("candidates", &sha)?;
             r["candidates"][i]["commit"] = json!(sha);
             r["candidates"][i]["preview"] = r["input"]["recipe"]["preview"].clone();
             return self.evaluate(r, i, &dir);
@@ -470,25 +506,11 @@ impl Engine {
         let repo = r["repo"].clone();
         let root = s(&repo, "Root");
         let target = s(&repo, "Target");
-        let actual = project::target_head(root, target)?;
+        let actual = saved_target_head(&repo)?;
         let base = s(&c, "base");
         let sha = s(&c, "commit");
         if actual != base && actual != sha {
-            let round = c["round"].clone();
-            let policy = c["policy"].clone();
-            if let Some(cs) = r["candidates"].as_array_mut() {
-                for c in cs {
-                    if c["round"] == round
-                        && c["policy"] == policy
-                        && c["base"] != actual
-                        && matches!(s(c, "state"), "passed" | "inconclusive" | "cancelled")
-                    {
-                        c["state"] = json!("stale");
-                        c["detail"] =
-                            json!("the target moved; rebuilding against its current head");
-                    }
-                }
-            }
+            retire(r, Some(&actual));
             if let Some((cmd_id, digest)) = receipt {
                 r["commands"][cmd_id] = json!(digest);
             }
@@ -505,14 +527,15 @@ impl Engine {
         }
         r["landing"] = json!(id);
         self.save(r, "landing")?;
+        project::check_repository(root, s(&repo, "Common"))?;
         project::import_commit(
             root,
-            &self.integration(r),
+            &self.integration(r)?,
             sha,
             &format!("refs/swarm/runs/{}/{id}", s(r, "id")),
         )?;
         if let Err(e) = project::land(root, target, base, sha) {
-            if project::target_head(root, target).is_ok_and(|head| head == base) {
+            if saved_target_head(&repo).is_ok_and(|head| head == base) {
                 r["landing"] = json!("");
                 r["held"] = json!(true);
                 r["detail"] = json!(e.to_string());

@@ -494,7 +494,7 @@ fn foreground_launcher_keeps_the_link_and_updates_on_screen() -> Result<()> {
     fs::write(
         state.join("update-check.json"),
         serde_json::to_vec(
-            &serde_json::json!({"latest":"9.1.0","checked":chrono::Utc::now(),"url":release}),
+            &serde_json::json!({"latest":"9.1.0","checked":jiff::Timestamp::now(),"url":release}),
         )?,
     )?;
     let path = std::env::join_paths(std::iter::once(tmp.path().to_owned()).chain(
@@ -607,6 +607,25 @@ fn foreground_launcher_keeps_the_link_and_updates_on_screen() -> Result<()> {
             "workers":["writer","writer-two"],"delivery":"review"})).send()?.error_for_status()?.json()?;
     let id = run["id"].as_str().context("run ID")?;
     let label = format!("Run {} · In progress", &id[..6]);
+    let read_run = || -> Result<Value> {
+        Ok(client
+            .get(format!("{origin}/api/runs/{id}"))
+            .bearer_auth(token)
+            .send()?
+            .error_for_status()?
+            .json()?)
+    };
+    // Preparing three Git checkouts can take longer than rendering a frame.
+    // Keep the workers at the gate until both terminals show the live count.
+    common::until(common::TIMEOUT, || {
+        let run = read_run()?;
+        let running = common::rows(&run["turns"])
+            .iter()
+            .filter(|turn| turn["state"] == "running" && turn["role"] == "worker")
+            .count();
+        Ok((running == 3).then_some(()))
+    })
+    .context("three concurrent workers did not reach the gate")?;
     for log in [&transcript, &second_log] {
         let working = wait_text(log, "3 agents working")?;
         assert!(working.contains(&label));
@@ -614,12 +633,7 @@ fn foreground_launcher_keeps_the_link_and_updates_on_screen() -> Result<()> {
     }
     fs::write(gate, "")?;
     let settled = common::until(common::TIMEOUT, || {
-        let run: Value = client
-            .get(format!("{origin}/api/runs/{id}"))
-            .bearer_auth(token)
-            .send()?
-            .error_for_status()?
-            .json()?;
+        let run = read_run()?;
         Ok((run["state"] == "review"
             && common::rows(&run["turns"])
                 .iter()

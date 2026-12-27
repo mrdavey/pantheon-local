@@ -5,21 +5,54 @@ import { Button } from "./components/ui/button";
 import { MilestoneLinks } from "./milestone-links";
 import { Textarea } from "./components/ui/textarea";
 import { AttachmentButton, FileList, addAttachments, encodeAttachments } from "./brief-files";
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Command } from "./evidence.jsx";
 import { Markdown } from "./markdown.jsx";
-import { shortSummary } from "./run-summary.js";
+import { shortSummary, suiteInUse } from "./run-summary.js";
 import "./conversation.css";
 import { Loading, coordinatorStatus, pendingConversation, waitingForCoordinator } from "./status.jsx";
 
 // Keep unsent drafts and reading positions scoped to the run and this open page.
 const drafts = new Map();
 const readingPositions = new Map();
+const emptyDraft = { text: "", files: [] };
+const listeners = new Set();
+
+// A response can arrive after leaving and reopening the same run.
+function subscribeDraft(notify) {
+  listeners.add(notify);
+  return () => listeners.delete(notify);
+}
+function saveDraft(runId, text, files) {
+  if (text || files.length) drafts.set(runId, { id: crypto.randomUUID(), text, files });
+  else drafts.delete(runId);
+  for (const notify of listeners) notify();
+}
+export function forgetConversation(runId) {
+  drafts.delete(runId);
+  readingPositions.delete(runId);
+}
+
+// A lost response can leave a message in the queue and its draft on screen.
+// Keep the same request ID for that draft until it succeeds or the inputs change.
+export function useMessageSender(act, kind, draftId) {
+  const pending = useRef(null);
+  return async (text, files) => {
+    // The Add task dialog keeps its text locally. Chat owns a run-scoped draft.
+    const id = draftId ?? (pending.current?.text === text ? pending.current.id : crypto.randomUUID());
+    pending.current = { id, text };
+    const attachments = files?.length ? await encodeAttachments(files) : undefined;
+    if (!await act({ kind, id, text, attachments })) return null;
+    pending.current = null;
+    return id;
+  };
+}
 
 function Proposal({ message, run, act, busy, openMilestone }) {
   const [failed, setFailed] = useState(false);
   const proposalId = useId();
-  const canAdd = ["working", "review", "landed", "blocked", "checks"].includes(run.state) && (run.state !== "blocked" || run.recipe_approved) && !run.landing && !run.combination;
+  const canAdd = ["working", "review", "landed", "blocked", "checks"].includes(run.state) &&
+    (run.state !== "blocked" || run.recipe_approved) && !run.landing && !run.combination && !suiteInUse(run);
   async function decide(kind) {
     setFailed(false);
     if (!await act({ kind, task: message.id })) setFailed(true);
@@ -93,12 +126,13 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
   const panelId = useId();
   const [dockOpen, setOpen] = useState(false);
   const open = expanded || dockOpen;
-  const [files,setFiles] = useState([]);
+  const draft = useSyncExternalStore(subscribeDraft, () => drafts.get(run.id) || emptyDraft);
+  const { text, files } = draft;
   const [fileError,setFileError] = useState("");
   const activated = useRef(false);
-  const [text, setText] = useState(() => drafts.get(run.id) || "");
   const [sendError, setSendError] = useState(false);
   const [sending, setSending] = useState(false);
+  const sendMessage = useMessageSender(act, "chat", draft.id);
   const [attachment, setAttachment] = useState(null);
   const explained = useRef(null);
   const [atLatest, setAtLatest] = useState(() => !readingPositions.has(run.id));
@@ -195,10 +229,8 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
     setOpen(false);
   }
 
-  function edit(value) {
-    if (value) drafts.set(run.id, value);
-    else drafts.delete(run.id);
-    setText(value);
+  function edit(value, nextFiles = files) {
+    saveDraft(run.id, value, nextFiles);
     setSendError(false);
   }
 
@@ -206,18 +238,25 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
     event.preventDefault();
     if (!canSend) return;
     setSending(true);
+    setSendError(false);
     let ok;
     try {
-      const attachments = await encodeAttachments(files);
-      ok = await act({ kind: "chat", text: text.trim() || "Review the attached files.", ...(attachments.length ? {attachments} : {}) });
+      ok = await sendMessage(text.trim() || "Review the attached files.", files);
     } catch (error) { setFileError(error.message); }
-    if (ok) { setFiles([]); setFileError(""); }
     setSending(false);
     if (!ok) {
       setSendError(true);
       return;
     }
-    if (drafts.get(run.id) === text) edit("");
+    setFileError("");
+    // Never clear a later edit. If it still includes the files we just sent,
+    // remove only those files, leaving newly selected files intact.
+    const current = drafts.get(run.id);
+    if (current === draft) saveDraft(run.id, "", []);
+    else if (files.length && current) {
+      const remaining = current.files.filter(file => !files.includes(file));
+      if (remaining.length !== current.files.length) saveDraft(run.id, current.text, remaining);
+    }
     composer.current?.focus({ preventScroll: true });
   }
 
@@ -265,7 +304,7 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
           {sendError && <Button variant="outline" type="button" disabled={!available} onClick={() => askAbout(attachment)}>Retry</Button>}
           {!sending && <Button variant="outline" type="button" aria-label="Cancel explanation" onClick={() => { setAttachment(null); setSendError(false); }}>×</Button>}
         </div>}
-        <FileList names={files.map(f=>f.name)} disabled={sending} remove={index=>setFiles(files.filter((_,i)=>i!==index))}/>
+        <FileList names={files.map(f=>f.name)} disabled={sending} remove={index=>edit(text, files.filter((_,i)=>i!==index))}/>
         {fileError && <p role="alert">{fileError}</p>}
         {sending && <p role="status">Sending…</p>}
         {paused && <p>Resume the run to send a message.</p>}
@@ -282,7 +321,7 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
             }} />
           <div className="composer-actions">
             {expanded && <><AttachmentButton menu busy={sending || paused} label="Chat attachments" add={picked=>{
-          try { setFiles(addAttachments(files,picked)); setFileError(""); } catch (error) {setFileError(error.message);}
+          try { edit(text, addAttachments(files,picked)); setFileError(""); } catch (error) {setFileError(error.message);}
         }}/>
               {coordinatorDetails}
             </>}

@@ -53,7 +53,7 @@ fn reads_local_model_defaults_without_pinning_them_or_returning_private_config()
         }}),
     )?;
     fs::write(svc.state.join("benchmarks.json"),json!({"rows":[{"model":"Demo 1.5","effort":"medium","agent":"Codex CLI",
-        "suite":"Test bench","source":"https://example.invalid/demo","date":chrono::Utc::now().date_naive(),"class":"terminal","score":95}]}).to_string())?;
+        "suite":"Test bench","source":"https://example.invalid/demo","date":jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now()).date(),"class":"terminal","score":95}]}).to_string())?;
     assert_eq!(
         svc.get("/setup/models?profile=codex")?,
         json!(["catalog-only"])

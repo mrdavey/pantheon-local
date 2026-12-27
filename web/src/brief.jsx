@@ -15,7 +15,7 @@ import { availableNames, ModelSettings, ModelSettingsForm, profileLabel, runMode
 import { addAttachments, AttachmentButton, encodeAttachments, FileList } from "./brief-files.jsx";
 import "./brief.css";
 
-import { changeRoute, useRoute } from "./navigation";
+import { captureRoute, changeRoute, useRoute } from "./navigation";
 
 import { runProjectPath } from "./run-summary";
 import { branchName } from "./review";
@@ -165,6 +165,7 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
     event.preventDefault();
     if (!ready) return;
     perform(async () => {
+      const stillHere = captureRoute();
       const run = await api("/runs", {
         attachments: await encodeAttachments(files), path, prompt, original_prompt: original, coordinator: selectedCoordinator, coordinator_settings: coordinatorModels[selectedCoordinator], worker_pool: selectedWorkers.map(({key,...worker}) => worker),
         routing: selectedWorkers.length > 1 ? routing : "manual", token_target: Number(tokens),
@@ -172,7 +173,7 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
         ...(followup && {followup_of:{run:followup.id, candidate:implementation}}),
         initial_files: initialFiles, target, ...(followup && target ? {base_from_target:true} : {}), compare, delivery, destination: delivery === "deploy" ? destination : "", recipe: { checks: [] },
       });
-      onCreate(run);
+      onCreate(run, stillHere());
     }, "Starting run…");
   };
   return <section className="panel brief">

@@ -25,6 +25,48 @@ fn save_worker_receipts(engine: &Engine, mut run: Value, tokens: [i64; 2]) -> Re
 }
 
 #[test]
+fn idle_runs_sleep_until_an_answer_or_restart_but_keep_timed_work_active() -> Result<()> {
+    let (dir, engine) = fixture()?;
+    for mut run in [
+        json!({"id":"plan","state":"question","question":"Which format?",
+            "inbox":[{"id":"q","source":"plan","state":"open"}]}),
+        json!({"id":"worker","state":"working","project":"p",
+            "tasks":[{"id":"api","state":"question","question":"Which format?"}],
+            "inbox":[{"id":"q","state":"open","blocking":true,"tasks":["api"]}]}),
+        json!({"id":"manual","state":"review","input":{"delivery":"review"}}),
+        json!({"id":"timer","state":"budget","round":1,
+            "tasks":[{"id":"a","state":"question","mail_wait":{"at":jiff::Timestamp::now().as_second()}}]}),
+    ] {
+        engine.save(&mut run, "seed")?;
+    }
+    engine.tick()?;
+    let scheduled = engine.store.scheduled_runs()?;
+    assert_eq!(scheduled.len(), 1);
+    assert_eq!(scheduled[0]["id"], "timer");
+    let answered = engine.command(
+        "plan",
+        json!({"kind":"answer-inbox","task":"q","text":"CSV"}),
+    )?;
+    assert_eq!(answered["state"], "planning");
+    assert!(engine.store.scheduled_runs()?.contains(&answered));
+    let resumed = engine.command(
+        "worker",
+        json!({"kind":"answer-inbox","task":"q","text":"CSV"}),
+    )?;
+    assert_eq!(scheduler::ready_workers(&resumed), vec![0]);
+    assert!(engine.store.scheduled_runs()?.contains(&resumed));
+    drop(engine);
+    let reopened = Store::open(dir.path())?;
+    assert!(
+        reopened
+            .scheduled_runs()?
+            .iter()
+            .any(|run| run["id"] == "manual")
+    );
+    Ok(())
+}
+
+#[test]
 fn failed_second_receipt_retries_from_the_last_committed_turn() -> Result<()> {
     let (dir, engine) = fixture()?;
     save_worker_receipts(
@@ -337,24 +379,53 @@ fn worker_context_only_shares_approved_checks_and_current_peers() {
     assert!(context(&r, None)["checks"].is_null());
 }
 #[test]
+fn a_proposal_cannot_wait_on_a_milestone_that_will_never_run() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = json!({"id":"dependencies","round":2,"task_start":1,"state":"working",
+        "recipe_approved":true,"input":{"workers":["x"]},"tasks":[
+            {"id":"previous","state":"blocked"},
+            {"id":"discarded","state":"abandoned"},
+            {"id":"obsolete","state":"superseded","superseded_by":"replacement"},
+            {"id":"replacement","state":"pending"}
+        ], "conversation":[{"id":"p","proposal_state":"pending",
+            "tasks":[{"id":"added","worker":"x","goal":"Verify the result"}]}]});
+    let accept = json!({"kind":"accept-proposal","task":"p"});
+    for id in ["previous", "discarded", "obsolete", "replacement"] {
+        run["conversation"][0]["tasks"][0]["depends"] = json!([id]);
+        engine.save(&mut run, "proposed")?;
+        let result = engine.command("dependencies", accept.clone());
+        if id == "replacement" {
+            let mut accepted = result?;
+            assert_eq!(accepted["tasks"][4]["state"], "pending");
+            accepted["tasks"][3]["state"] = json!("committed");
+            assert_eq!(scheduler::ready_workers(&accepted), [4]);
+        } else {
+            assert!(result.is_err(), "accepted an impossible dependency on {id}");
+            assert_eq!(engine.store.get("dependencies")?["tasks"], run["tasks"]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rejects_dependency_cycles_cross_variant_and_service_owned_fields() {
-    let workers = json!(["x"]);
+    let run = json!({"input":{"workers":["x"]}});
     let mut tasks = vec![
         json!({"id":"a","worker":"x","goal":"A","depends":["b"]}),
         json!({"id":"b","worker":"x","goal":"B"}),
     ];
-    assert!(validate_tasks(&tasks, &[], &workers).is_ok());
+    assert!(validate_tasks(&run, &tasks, &[]).is_ok());
     tasks[1]["depends"] = json!(["a"]);
-    assert!(validate_tasks(&tasks, &[], &workers).is_err());
+    assert!(validate_tasks(&run, &tasks, &[]).is_err());
     tasks[1]["depends"] = json!([]);
     tasks[1]["variant"] = json!("fast");
-    assert!(validate_tasks(&tasks, &[], &workers).is_err());
+    assert!(validate_tasks(&run, &tasks, &[]).is_err());
     tasks[0]["variant"] = json!("fast");
     tasks[0]["workspace"] = json!("/tmp");
-    assert!(validate_tasks(&tasks, &[], &workers).is_err());
+    assert!(validate_tasks(&run, &tasks, &[]).is_err());
     tasks[0]["workspace"] = Value::Null;
     tasks[1]["paths"] = json!(["../outside"]);
-    assert!(validate_tasks(&tasks, &[], &workers).is_err())
+    assert!(validate_tasks(&run, &tasks, &[]).is_err())
 }
 #[test]
 fn stop_resume_preserves_in_flight_phase_and_requeues_cancelled_evaluations() -> Result<()> {
@@ -369,7 +440,10 @@ fn stop_resume_preserves_in_flight_phase_and_requeues_cancelled_evaluations() ->
     ] {
         let mut r = json!({"id":phase,"state":phase,"candidate":[],"recipe_approved":true,"tasks":[{"id":"done","state":"committed"}]});
         if phase == "evaluating" {
-            r["candidates"] = json!([{"id":"passed","state":"passed"},{"id":"cancelled","state":"cancelled","base":"original","tasks":["done"]}]);
+            r["candidates"] = json!([{"id":"passed","state":"passed"},
+                {"id":"cancelled","state":"cancelled","base":"original","tasks":["done"],
+                 "commit":"pinned-merge","recheck":"attempt","recheck_count":2,
+                 "preview":["preview"],"verification_source":"local-operator"}]);
         }
         e.save(&mut r, "seed")?;
         for _ in 0..2 {
@@ -383,15 +457,74 @@ fn stop_resume_preserves_in_flight_phase_and_requeues_cancelled_evaluations() ->
             assert_eq!(got["candidates"][2]["state"], "queued");
             assert_eq!(got["candidates"][2]["base"], "original");
             assert_ne!(got["candidates"][2]["id"], "cancelled");
+            let retry = &got["candidates"][2];
+            assert_eq!(retry["commit"], "pinned-merge");
+            assert!(retry["recheck"].is_string() && retry["recheck"] != "attempt");
+            assert_eq!(retry["recheck_count"], 2);
+            assert_eq!(retry["preview"], json!(["preview"]));
+            assert!(retry["verification_source"].is_null());
         }
     }
     Ok(())
 }
 #[test]
-fn paused_plan_accepts_answer_before_resuming() -> Result<()> {
+fn revised_planning_question_stays_open_until_the_current_prompt_is_answered() -> Result<()> {
     let (_dir, e) = fixture()?;
-    let mut r = json!({"id":"team","state":"question","question":"Which format?","inbox":[{"id":"q","source":"plan","state":"open"}]});
+    let mut r = json!({"id":"team","state":"question","question":"Which format?",
+        "inbox":[{"id":"q","source":"plan","text":"Which format?","state":"open","revision":1,"blocking":true}],
+        "observations":[{"id":"obs","kind":"developer-feedback"}]});
+    let turn = json!({"task":"obs"});
+    let close = json!({"text":json!({"actions":[{"id":"c","kind":"close_question","ref":"q"}]}).to_string()});
+    assert!(experiment::finish_observation(&mut r, &turn, &close).is_err());
+    let update = json!({"text":json!({"actions":[{"id":"u","kind":"update_question","ref":"q",
+        "question":{"text":"Which delimiter?","blocking":false}}]}).to_string()});
+    experiment::finish_observation(&mut r, &turn, &update)?;
+    assert_eq!(r["question"], "Which delimiter?");
+    assert_eq!(r["inbox"][1]["blocking"], true);
+    e.save(&mut r, "updated")?;
+    let answer = |id: &Value| {
+        e.command(
+            "team",
+            json!({"kind":"answer-inbox","task":id,"text":"Comma"}),
+        )
+    };
+    assert!(answer(&r["inbox"][0]["id"]).is_err());
+    let next = answer(&r["inbox"][1]["id"])?;
+    assert_eq!(next["state"], "planning");
+    assert_eq!(next["answer"], "Comma");
+    Ok(())
+}
+
+#[test]
+fn reopening_a_paused_run_restores_a_prematurely_closed_plan_question_once() -> Result<()> {
+    let (dir, e) = fixture()?;
+    let mut r = json!({"id":"team","state":"stopped","stopped_from":"question","question":"Original?",
+        "inbox":[{"id":"q","source":"plan","text":"Revised?","state":"closed","revision":2}]});
     e.save(&mut r, "seed")?;
+    drop(e);
+    let restored = Store::open(dir.path())?.get("team")?;
+    assert_eq!(restored["state"], "stopped");
+    assert_eq!(restored["question"], "Revised?");
+    assert_eq!(restored["inbox"][0]["state"], "closed");
+    let q = &restored["inbox"][1];
+    assert_ne!(q["id"], "q");
+    assert_eq!(q["revision"], 3);
+    assert_eq!(q["state"], "open");
+    assert_eq!(Store::open(dir.path())?.get("team")?, restored);
+    Ok(())
+}
+
+#[test]
+fn planning_question_survives_a_budget_increase_and_accepts_an_answer_while_paused() -> Result<()> {
+    let (_dir, e) = fixture()?;
+    let mut r = json!({"id":"team","state":"question","question":"Which format?",
+        "tokens":10,"input":{"token_target":10},
+        "inbox":[{"id":"q","source":"plan","state":"open"}]});
+    e.save(&mut r, "seed")?;
+    let waiting = e.command("team", json!({"kind":"resume","tokens":20}))?;
+    assert_eq!(waiting["input"]["token_target"], 20);
+    assert_eq!(waiting["state"], "question");
+    assert_eq!(waiting["inbox"][0]["state"], "open");
     e.command("team", json!({"kind":"stop"}))?;
     let paused = e.command(
         "team",
@@ -404,6 +537,28 @@ fn paused_plan_accepts_answer_before_resuming() -> Result<()> {
     assert_eq!(resumed["answer"], "CSV");
     Ok(())
 }
+#[test]
+fn blocked_run_cannot_add_work_while_an_old_check_is_in_flight() -> Result<()> {
+    let (_dir, e) = fixture()?;
+    let mut run = json!({"id":"chat","state":"blocked","recipe_approved":true,
+        "input":{"workers":["writer"],"recipe":{"checks":[["original"]]}},
+        "turns":[{"id":"check","role":"eval","task":"original","state":"running"}],
+        "candidates":[{"id":"original","state":"evaluating"}],
+        "conversation":[{"id":"proposal","proposal_state":"pending",
+            "tasks":[{"id":"fix","worker":"writer","goal":"Repair the export"}]}]});
+    let accept = json!({"kind":"accept-proposal","task":"proposal"});
+    e.save(&mut run, "blocked")?;
+    assert!(e.command("chat", accept.clone()).is_err());
+    assert_eq!(e.store.get("chat")?, run);
+    run["turns"][0]["state"] = json!("received");
+    run["candidates"][0]["state"] = json!("passed");
+    e.save(&mut run, "received")?;
+    let accepted = e.command("chat", accept)?;
+    assert_eq!(accepted["candidates"][0]["state"], "superseded");
+    assert_eq!(accepted["tasks"][0]["id"], "fix");
+    Ok(())
+}
+
 #[test]
 fn accepted_proposal_keeps_original_checks_and_repair_dependency() -> Result<()> {
     let (_dir, e) = fixture()?;
@@ -544,13 +699,14 @@ fn follow_up_changes_only_affect_the_current_round_and_suite() -> Result<()> {
     let (_dir, engine) = fixture()?;
     let mut run = json!({
         "id":"follow-up","state":"review","round":2,"policy":2,"task_start":1,
-        "input":{"workers":["writer"]},
+        "input":{"workers":["writer"]},"recipe_approved":true,
         "tasks":[{"id":"prior-repair","worker":"writer","state":"committed","repair_base":"old"}],
         "candidates":[
             {"id":"previous-round","state":"passed","round":1,"policy":2},
             {"id":"previous-suite","state":"passed","round":2,"policy":1},
             {"id":"current","state":"passed","round":2,"policy":2},
-            {"id":"no-evidence","state":"inconclusive","round":2,"policy":2}
+            {"id":"no-evidence","state":"inconclusive","round":2,"policy":2},
+            {"id":"failed","state":"failed","round":2,"policy":2,"commit":"without-docs"}
         ],
         "conversation":[{"id":"proposal","proposal_state":"pending","tasks":[
             {"id":"docs","worker":"writer","goal":"Document this round"}
@@ -583,6 +739,52 @@ fn follow_up_changes_only_affect_the_current_round_and_suite() -> Result<()> {
     assert_eq!(a(&extended["candidates"])[..2], a(&run["candidates"])[..2]);
     assert_eq!(extended["candidates"][2]["state"], "superseded");
     assert_eq!(extended["candidates"][3]["state"], "superseded");
+    // The suite didn't change. A recheck must still include the new milestone.
+    for mut resumed in [revised, extended] {
+        resumed["state"] = json!("review");
+        engine.save(&mut resumed, "review-updated-work")?;
+        assert!(
+            engine
+                .command(
+                    "follow-up",
+                    json!({
+                        "kind":"recheck-candidate","candidate":"failed","text":"Runner is back"
+                    })
+                )
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn coordinator_can_recheck_a_failed_candidate_before_automatic_repair() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = json!({"id":"recheck","state":"evaluating","round":1,"policy":2,
+        "recipe_approved":true,
+        "candidates":[{"id":"first","state":"failed","commit":"pinned","round":1,"policy":2}],
+        "observations":[{"id":"error","kind":"eval-failed","ref":"first","text":"Runner offline"}]});
+    let turn = json!({"task":"error","round":1,"policy":2});
+    let result = json!({"text":json!({"actions":[{
+        "id":"retry","kind":"recheck_candidate","ref":"first","text":"Runner is back"
+    }]}).to_string()});
+    let mut busy = run.clone();
+    busy["turns"] = json!([{"role":"eval","state":"running"}]);
+    assert!(experiment::finish_observation(&mut busy, &turn, &result).is_err());
+    // Do not start another evaluation while the coordinator is deciding
+    // whether to retry this failure. It would invalidate the pending action.
+    push(
+        &mut run["candidates"],
+        json!({"id":"second","state":"queued","round":1,"policy":2}),
+    );
+    engine.candidate_step(&mut run, true)?;
+    assert_eq!(run["candidates"][1]["state"], "queued");
+    experiment::finish_observation(&mut run, &turn, &result)?;
+    let candidate = &run["candidates"][0];
+    assert_eq!(candidate["state"], "queued");
+    assert_eq!(candidate["commit"], "pinned");
+    assert_eq!(candidate["recheck_count"], 1);
+    assert!(candidate["recheck"].is_string());
     Ok(())
 }
 
@@ -685,6 +887,34 @@ fn inbox_dismissal_preserves_decisions_and_retries_surface_new_blockers() -> Res
     Ok(())
 }
 
+#[test]
+fn milestone_retry_preserves_the_token_target_unless_requested() -> Result<()> {
+    let (_dir, e) = fixture()?;
+    let mut run = json!({"id":"retry-budget","state":"working","input":{"token_target":20},
+        "tokens":10,"tasks":[{"id":"first","state":"blocked"},{"id":"second","state":"blocked"}]});
+    e.save(&mut run, "seed")?;
+    let first = e.command("retry-budget", json!({"kind":"resume","task":"first"}))?;
+    assert_eq!(first["input"]["token_target"], 20);
+    assert_eq!(first["tasks"][0]["state"], "pending");
+
+    let second = e.command(
+        "retry-budget",
+        json!({"kind":"resume","task":"second","tokens":100}),
+    )?;
+    assert_eq!(second["input"]["token_target"], 100);
+    assert!(
+        e.command(
+            "retry-budget",
+            json!({"kind":"resume","task":"second","tokens":0}),
+        )
+        .is_err()
+    );
+    assert_eq!(e.store.get("retry-budget")?["input"]["token_target"], 100);
+    let unlimited = e.command("retry-budget", json!({"kind":"resume","tokens":0}))?;
+    assert_eq!(unlimited["input"]["token_target"], 0);
+    Ok(())
+}
+
 fn committed_project(dir: &Path) -> Result<&str> {
     let root = dir.to_str().unwrap();
     project::git(root, &["init", "-b", "main"])?;
@@ -700,6 +930,141 @@ fn committed_project(dir: &Path) -> Result<&str> {
 }
 
 #[test]
+fn replaced_integration_cannot_redirect_a_coordinator_or_a_round_fetch() -> Result<()> {
+    let (_state, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let root = project.path().canonicalize()?;
+    let repo = committed_project(&root)?;
+    let base = project::head(repo)?;
+    let mut run = json!({"id":"isolated","state":"review","round":1,
+        "repo":{"Root":root,"Subdir":"apps/empty","Target":"refs/heads/main","Head":base}});
+    let parent = engine.root(&run);
+    fs::create_dir_all(&parent)?;
+    committed_project(&parent)?;
+    let integration = engine.integration_path(&run);
+    project::clone_repo(repo, &integration, &base, "integration")?;
+    let saved = parent.join("saved");
+    fs::rename(&integration, &saved)?;
+    std::os::unix::fs::symlink(&root, &integration)?;
+    let cwd = engine.coordinator_dir(&run);
+    assert!(
+        !root.join("apps").exists(),
+        "created a folder in the selected project"
+    );
+    assert!(cwd.is_err());
+
+    // Without its own .git, Git would fetch into the enclosing checkout.
+    fs::remove_file(&integration)?;
+    fs::create_dir(&integration)?;
+    engine.save(&mut run, "seed")?;
+    let action = json!({"kind":"new-round","text":"Continue the experiment"});
+    assert!(engine.command("isolated", action.clone()).is_err());
+    assert!(!parent.join(".git/FETCH_HEAD").exists());
+    assert_eq!(engine.store.get("isolated")?["round"], 1);
+    fs::remove_dir(&integration)?;
+    fs::rename(saved, &integration)?;
+    assert_eq!(engine.command("isolated", action)?["round"], 2);
+    Ok(())
+}
+
+#[test]
+fn a_lost_dispatch_can_reassemble_and_pin_a_new_merge_commit() -> Result<()> {
+    let (state, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let root = committed_project(project.path())?;
+    let base = project::head(root)?;
+    let mut run = json!({"id":"assembly","state":"evaluating","round":1,"policy":1,
+        "repo":{"Root":root,"Subdir":"."},"input":{"recipe":{"checks":[["true"]]}},
+        "candidates":[{"id":"pair","round":1,"policy":1,"state":"queued",
+            "base":base,"tasks":["a","b"]}]});
+    let integration = engine.integration_path(&run);
+    project::clone_repo(root, &integration, &base, "integration")?;
+    project::apply_commit_policy(root, &integration)?;
+    for id in ["a", "b"] {
+        project::git(&integration, &["checkout", "-b", id, &base])?;
+        project::git(&integration, &["commit", "--allow-empty", "-m", id])?;
+        push(
+            &mut run["tasks"],
+            json!({"id":id,"state":"committed","commit":project::head(&integration)?}),
+        );
+    }
+    engine.save(&mut run, "seed")?;
+    let db = rusqlite::Connection::open(state.path().join("swarm.sqlite"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject_dispatch BEFORE INSERT ON events
+         WHEN NEW.kind='dispatched' BEGIN SELECT RAISE(ABORT,'lost dispatch'); END;",
+    )?;
+    let mut commits = vec![];
+    for author in ["First", "Retry"] {
+        // Change the merge identity instead of waiting for the timestamp to advance.
+        project::git(root, &["config", "user.name", author])?;
+        let mut retry = engine.store.get("assembly")?;
+        let error = engine.candidate_step(&mut retry, false).unwrap_err();
+        assert!(format!("{error:#}").contains("lost dispatch"), "{error:#}");
+        commits.push(s(&retry["candidates"][0], "commit").to_owned());
+    }
+    assert_ne!(commits[0], commits[1]);
+    let pins = project::git(
+        &integration,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)",
+            "refs/swarm/candidates",
+        ],
+    )?;
+    assert!(commits.iter().all(|sha| pins.lines().any(|pin| pin == sha)));
+    Ok(())
+}
+
+#[test]
+fn lost_worker_checkout_never_uses_the_enclosing_project() -> Result<()> {
+    let (_state, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let root = project.path().canonicalize()?;
+    let repo = committed_project(&root)?;
+    let base = project::head(repo)?;
+    let mut run = json!({"id":"isolation","state":"working","round":1,
+        "repo":{"Root":root,"Subdir":"."},"working_folder":root});
+    let folder = workspace::create(&mut run, &root)?;
+    let path = folder.path().join("work");
+    let dir = path.to_str().unwrap();
+    project::clone_repo(repo, &engine.integration_path(&run), &base, "integration")?;
+    project::clone_repo(repo, dir, &base, "swarm-work")?;
+    run["tasks"] = json!([{"id":"work","state":"pending","workspace":dir,"base":base}]);
+    fs::rename(path.join(".git"), folder.path().join("saved-metadata"))?;
+    fs::write(root.join("local.txt"), "developer commit")?;
+    project::git(repo, &["add", "local.txt"])?;
+    project::git(repo, &["commit", "-m", "Unrelated work"])?;
+    let head = project::head(repo)?;
+    let error = engine.worker(&mut run, 0).unwrap_err();
+    assert!(error.to_string().contains("worker checkout"), "{error:#}");
+    assert!(run["tasks"][0]["commit"].is_null());
+    assert!(a(&run["turns"]).is_empty());
+
+    // A folder can also be replaced while the worker is preparing a handoff.
+    fs::remove_dir(&path)?;
+    std::os::unix::fs::symlink(&root, &path)?;
+    run["tasks"][0]["base"] = json!(head);
+    run["tasks"][0]["state"] = json!("running");
+    fs::write(root.join("local.txt"), "staged")?;
+    project::git(repo, &["add", "local.txt"])?;
+    fs::write(root.join("local.txt"), "unstaged")?;
+    let index = project::git(repo, &["write-tree"])?;
+    let ready = json!({"status":"ready","files":["local.txt"],"message":"Reviewed the file."});
+    engine.accept_worker(
+        &mut run,
+        &json!({"task":"work","id":"turn"}),
+        &json!({"text":ready.to_string()}),
+    )?;
+    assert_eq!(run["tasks"][0]["state"], "blocked");
+    assert!(run["tasks"][0]["blocked_head"].is_null());
+    assert_eq!(project::head(repo)?, head);
+    assert_eq!(project::git(repo, &["write-tree"])?, index);
+    assert_eq!(fs::read_to_string(root.join("local.txt"))?, "unstaged");
+    Ok(())
+}
+
+#[test]
 fn clean_commit_recovery_requires_a_receipt_after_a_failed_handoff() -> Result<()> {
     let (_dir, engine) = fixture()?;
     let project = tempfile::tempdir()?;
@@ -707,7 +1072,12 @@ fn clean_commit_recovery_requires_a_receipt_after_a_failed_handoff() -> Result<(
     let base = project::head(workspace)?;
     let mut run = json!({"id":"retry","state":"working","round":1,
         "tasks":[{"id":"api","state":"running","workspace":workspace,"base":base}]});
-    project::clone_repo(workspace, &engine.integration(&run), &base, "integration")?;
+    project::clone_repo(
+        workspace,
+        &engine.integration_path(&run),
+        &base,
+        "integration",
+    )?;
     fs::write(project.path().join("api.txt"), "work in progress")?;
     project::git(workspace, &["add", "api.txt"])?;
     project::git(workspace, &["commit", "-m", "Checkpoint"])?;
@@ -830,6 +1200,93 @@ fn landed_workspace_cleanup_checks_ownership_and_recovers_on_restart() -> Result
 }
 
 #[test]
+fn follow_up_leaves_a_retained_worker_folder_alone() -> Result<()> {
+    let (_state, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let root = project.path().canonicalize()?;
+    let repo = committed_project(&root)?;
+    let base = project::head(repo)?;
+    let mut run = json!({"id":"kept","state":"landed","round":1,"working_folder":root,
+    "repo":{"Root":root,"Subdir":".","Head":base},"input":{"workers":["writer"]},
+    "conversation":[{"id":"proposal","proposal_state":"pending","tasks":[
+        {"id":"next","goal":"Add tests","worker":"writer"}
+    ]}]});
+    project::clone_repo(repo, &engine.integration_path(&run), &base, "integration")?;
+    let old = workspace::create(&mut run, &root)?;
+    let job = old.path().join("job");
+    fs::create_dir(&job)?;
+    run["tasks"] = json!([{"id":"job","state":"committed","workspace":job}]);
+    let marker = old.path().join(".gitignore");
+    fs::write(&marker, "personal folder")?;
+    engine.cleanup_landed_workspace(&mut run)?;
+    assert!(run["worker_cleanup_error"].is_string());
+
+    let mut next = engine.command("kept", json!({"kind":"accept-proposal","task":"proposal"}))?;
+    engine.worker(&mut next, 1)?;
+    let fresh = PathBuf::from(s(&next, "worker_folder"));
+    assert_ne!(fresh, old.path());
+    assert!(fresh.join("next/.git").is_dir());
+    next["turns"][0]["state"] = json!("received");
+    next["state"] = json!("landed");
+    engine.cleanup_landed_workspace(&mut next)?;
+    assert!(!fresh.exists());
+    assert_eq!(next["tasks"][0]["workspace"], json!(job));
+    assert_eq!(fs::read_to_string(marker)?, "personal folder");
+    Ok(())
+}
+
+#[test]
+fn landing_waits_for_the_original_project_even_if_another_clone_has_the_same_base() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let parent = project.path().canonicalize()?;
+    let original = parent.join("selected");
+    let moved = parent.join("moved");
+    let other = parent.join("other");
+    fs::create_dir(&original)?;
+    let root = committed_project(&original)?;
+    let repo = project::discover(root)?;
+    let base = repo.head.clone();
+    let peer = other.to_str().unwrap();
+    project::clone_repo(root, peer, &base, "main")?;
+    let mut run = json!({"id":"relocated","state":"review","round":1,"policy":1,
+        "repo":repo,"input":{"delivery":"review"}});
+    let integration = engine.integration_path(&run);
+    project::clone_repo(root, &integration, &base, "integration")?;
+    project::apply_commit_policy(root, &integration)?;
+    fs::write(
+        Path::new(&integration).join("result.txt"),
+        "intended change",
+    )?;
+    project::git(&integration, &["add", "result.txt"])?;
+    project::git(&integration, &["commit", "-m", "Candidate"])?;
+    let sha = project::head(&integration)?;
+    run["candidates"] = json!([{"id":"c","state":"passed","round":1,"policy":1,
+        "base":base,"commit":sha}]);
+    engine.save(&mut run, "seed")?;
+    let land = json!({"kind":"land","candidate":"c"});
+    fs::rename(&original, &moved)?;
+    std::os::unix::fs::symlink(&other, &original)?;
+    let result = engine.command("relocated", land.clone());
+    assert_eq!(project::head(peer)?, base);
+    assert!(result.is_err());
+    assert!(project::git(peer, &["for-each-ref", "refs/swarm"])?.is_empty());
+    assert!(project::status(peer)?.is_empty());
+    assert!(!other.join("result.txt").exists());
+    fs::remove_file(&original)?;
+    // A linked checkout can have the original path and a different common directory.
+    project::git(peer, &["worktree", "add", "--detach", root, &base])?;
+    assert!(engine.command("relocated", land.clone()).is_err());
+    assert_eq!(project::head(peer)?, base);
+    assert!(project::git(peer, &["for-each-ref", "refs/swarm"])?.is_empty());
+    project::git(peer, &["worktree", "remove", root])?;
+    fs::rename(&moved, &original)?;
+    assert_eq!(engine.command("relocated", land)?["state"], "landed");
+    assert_eq!(project::head(root)?, sha);
+    Ok(())
+}
+
+#[test]
 fn missing_landing_target_records_one_error_and_recovers_when_restored() -> Result<()> {
     let (_dir, engine) = fixture()?;
     let project = tempfile::tempdir()?;
@@ -849,7 +1306,7 @@ fn missing_landing_target_records_one_error_and_recovers_when_restored() -> Resu
         if id == "before" {
             project::clone_repo(
                 root,
-                &engine.integration(&run),
+                &engine.integration_path(&run),
                 &commit,
                 "swarm-integration",
             )?;
@@ -1047,7 +1504,7 @@ fn mailbox_required_decisions_are_reviewed_in_order_across_restart() -> Result<(
     let workspace = tempfile::tempdir()?;
     let root = committed_project(workspace.path())?;
     let base = project::head(root)?;
-    project::clone_repo(root, &engine.integration(&run), &base, "integration")?;
+    project::clone_repo(root, &engine.integration_path(&run), &base, "integration")?;
     fs::write(workspace.path().join("result.txt"), "reviewed")?;
     project::git(root, &["add", "result.txt"])?;
     project::git(root, &["commit", "-m", "Implement milestone"])?;
@@ -1156,6 +1613,211 @@ fn mailbox_operator_answer_releases_wait_before_inbox_promotion() -> Result<()> 
     Ok(())
 }
 
+fn waiting_on_peer(engine: &Engine) -> Result<Value> {
+    let mut run = json!({"id":"peer-wait","state":"working","round":1,"policy":1,"recipe_approved":true,
+        "input":{"workers":["writer"],"recipe":{"checks":[["original"]]}},
+        "tasks":[{"id":"api","state":"running"},{"id":"ui","state":"pending"}],
+        "turns":[{"id":"writer","role":"worker","task":"api","round":1,"state":"running",
+            "mail_token":hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"test"))}]});
+    fs::create_dir_all(engine.jobdir(&run, "writer"))?;
+    engine.save(&mut run, "seed")?;
+    let call = |op: &str, args: Value| {
+        engine.agent_mail(
+            "peer-wait",
+            "writer",
+            "test",
+            &serde_json::to_vec(&json!({"op":op,"args":args,"request_id":op}))?,
+        )
+    };
+    let sent = call(
+        "send",
+        json!({"to":["milestone:ui"],"kind":"question","text":"Which format?"}),
+    )?;
+    call(
+        "wait_reply",
+        json!({"message":sent["id"],"from":"milestone:ui"}),
+    )?;
+    engine.store.get("peer-wait")
+}
+
+fn reply_from_peer(engine: &Engine, run: &mut Value) -> Result<()> {
+    let message = run["tasks"][0]["mail_question"].clone();
+    engine.worker_messages(
+        run,
+        &json!({"id":"peer","task":"ui"}),
+        &[json!({"id":"answer","reply_to":message,"text":"CSV"})],
+    )?;
+    engine.save(run, "peer-replied")
+}
+
+#[test]
+fn mailbox_pause_preserves_an_unanswered_wait_and_a_reply_received_before_stop() -> Result<()> {
+    for answered in [false, true] {
+        let (_dir, engine) = fixture()?;
+        let mut run = waiting_on_peer(&engine)?;
+        let message = run["tasks"][0]["mail_question"].clone();
+        if answered {
+            reply_from_peer(&engine, &mut run)?;
+        }
+        engine.command("peer-wait", json!({"kind":"stop"}))?;
+        supervisor::write_json(
+            &engine.jobdir(&run, "writer").join("result.json"),
+            &json!({"session":"saved","error":"stopped"}),
+        )?;
+        engine.tick()?;
+        let mut resumed = engine.command("peer-wait", json!({"kind":"resume"}))?;
+        if !answered {
+            assert_eq!(scheduler::ready_workers(&resumed), [1]);
+            assert_eq!(resumed["tasks"][0]["mail_wait"]["message"], message);
+            resumed = engine.command(
+                "peer-wait",
+                json!({"kind":"answer","task":"api","text":"TSV"}),
+            )?;
+        }
+        assert_eq!(scheduler::ready_workers(&resumed), [0, 1]);
+        assert_eq!(resumed["tasks"][0]["session"], "saved");
+        assert_eq!(
+            resumed["tasks"][0]["reply"],
+            if answered { "CSV" } else { "TSV" }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mailbox_unreadable_handoff_can_still_receive_a_linked_answer() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = waiting_on_peer(&engine)?;
+    let turn = run["turns"][0].clone();
+    engine.accept_worker(
+        &mut run,
+        &turn,
+        &json!({"session":"saved","text":"Still waiting"}),
+    )?;
+    run["turns"][0]["state"] = json!("received");
+    engine.save(&mut run, "received")?;
+    let mut saved = engine.store.get("peer-wait")?;
+    assert_eq!(saved["tasks"][0]["state"], "question");
+    saved["project"] = json!("test-project");
+    let start = num(&saved["tasks"][0]["mail_wait"]["at"]);
+    assert!(!mailbox::expire_waits(&mut saved, start + 299));
+    assert!(mailbox::expire_waits(&mut saved, start + 300));
+    assert!(!mailbox::expire_waits(&mut saved, start + 301));
+    assert_eq!(saved["observations"][0]["ref"], "api");
+    reply_from_peer(&engine, &mut saved)?;
+    assert_eq!(scheduler::ready_workers(&saved), [0, 1]);
+    assert_eq!(saved["tasks"][0]["reply"], "CSV");
+    assert_eq!(saved["tasks"][0]["handoff_retries"], 1);
+    Ok(())
+}
+
+#[test]
+fn mailbox_restart_recovers_stranded_waits_and_already_saved_answers_once() -> Result<()> {
+    let (dir, engine) = fixture()?;
+    let mut run = waiting_on_peer(&engine)?;
+    let waiting = run["tasks"][0].clone();
+    reply_from_peer(&engine, &mut run)?;
+    // Simulate an old snapshot that kept the wait after recording the linked reply.
+    run["turns"][0]["state"] = json!("received");
+    run["tasks"][0] = waiting;
+    run["tasks"][0]["state"] = json!("pending");
+    push(
+        &mut run["tasks"],
+        json!({"id":"still-waiting","state":"interrupted","question":"Which color?",
+        "mail_wait":{"from":"coordinator","message":"unanswered","at":1}}),
+    );
+    push(
+        &mut run["tasks"],
+        json!({"id":"answered","state":"pending","reply":"Green",
+        "mail_wait":{"from":"coordinator","message":"old","at":1}}),
+    );
+    engine.store.save(&mut run, "legacy", &[])?;
+    drop(engine);
+    let recovered = Store::open(dir.path())?.get("peer-wait")?;
+    assert_eq!(scheduler::ready_workers(&recovered), [0, 1, 3]);
+    assert_eq!(recovered["tasks"][0]["reply"], "CSV");
+    assert_eq!(recovered["tasks"][2]["state"], "question");
+    assert_eq!(recovered["tasks"][3]["reply"], "Green");
+    assert_eq!(Store::open(dir.path())?.get("peer-wait")?, recovered);
+    Ok(())
+}
+
+#[test]
+fn mailbox_suite_edits_keep_waits_until_the_round_ends() -> Result<()> {
+    use crate::store::mail::DeliveryState;
+    let (_dir, engine) = fixture()?;
+    let original = waiting_on_peer(&engine)?;
+    let message = s(&original["tasks"][0], "mail_question");
+    let mut run = engine.command(
+        "peer-wait",
+        json!({"kind":"update-suite","recipe":{"checks":[["revised"]]}}),
+    )?;
+    assert_eq!(run["policy"], 2);
+    assert_eq!(
+        run["tasks"][0]["mail_wait"],
+        original["tasks"][0]["mail_wait"]
+    );
+    let delivery = || {
+        engine
+            .store
+            .mail_message("peer-wait", message)
+            .map(|m| m.recipients[0].state)
+    };
+    assert_eq!(delivery()?, DeliveryState::Queued);
+    run["turns"][0]["state"] = json!("received");
+    run["tasks"][0]["state"] = json!("question");
+    run["state"] = json!("blocked");
+    engine.save(&mut run, "blocked")?;
+    let mut next = engine.command("peer-wait", json!({"kind":"new-round","text":"Try again"}))?;
+    assert_eq!(next["round"], 2);
+    assert!(next["tasks"][0]["mail_wait"].is_null());
+    assert_eq!(delivery()?, DeliveryState::Closed);
+    assert!(engine.store.mail_pending_runs()?.is_empty());
+    // A historical wait from an older daemon must never reach this round's reviewer.
+    next["tasks"][0]["mail_wait"] = original["tasks"][0]["mail_wait"].clone();
+    assert!(!mailbox::expire_waits(&mut next, i64::MAX));
+    Ok(())
+}
+
+#[test]
+fn mailbox_combination_closes_the_previous_rounds_queue() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = waiting_on_peer(&engine)?;
+    run["turns"][0]["state"] = json!("received");
+    run["tasks"][0]["state"] = json!("question");
+    run["state"] = json!("blocked");
+    run["combination"] = json!({"id":"combo","start":"a","donors":["b"],"goal":"Combine them"});
+    run["candidates"] = json!([{"id":"a","commit":"first"},{"id":"b","commit":"second"}]);
+    run["observations"] = json!([{"id":"event","kind":"combination","ref":"combo"}]);
+    let decision = json!({"actions":[{"id":"combine","kind":"combine","ref":"combo",
+        "tasks":[{"id":"both","worker":"writer","goal":"Integrate both approaches"}]}]});
+    let combine = |run: &mut Value| {
+        experiment::finish_observation(
+            run,
+            &json!({"task":"event","round":1,"policy":1}),
+            &json!({"text":decision.to_string()}),
+        )
+    };
+    run["worker_folder"] = json!("active");
+    let mut landed = run.clone();
+    landed["state"] = json!("landed");
+    combine(&mut landed)?;
+    assert!(landed["worker_folder"].is_null());
+    combine(&mut run)?;
+    assert_eq!(run["worker_folder"], "active");
+    engine.save(&mut run, "combined")?;
+    assert_eq!(run["round"], 2);
+    assert!(run["tasks"][0]["mail_wait"].is_null());
+    assert!(
+        engine
+            .store
+            .mail_pending("peer-wait", "milestone:ui", 1, 10)?
+            .is_empty()
+    );
+    assert_eq!(scheduler::ready_workers(&run), [2]);
+    Ok(())
+}
+
 #[test]
 fn mailbox_live_reply_resumes_a_turn_based_worker() -> Result<()> {
     let (dir, engine) = fixture()?;
@@ -1241,6 +1903,105 @@ fn turn_only_workers_can_address_peers_and_reply_in_the_same_receipt() -> Result
         .remove(0);
     assert_eq!(reply.sender.id, "milestone:ui");
     assert_eq!(reply.reply_to.as_deref(), Some(q.id.as_str()));
+    Ok(())
+}
+
+#[test]
+fn resuming_an_older_release_cannot_starve_the_current_destination_owner() -> Result<()> {
+    let project = tempfile::tempdir()?;
+    let root = project.path().canonicalize()?;
+    let sha = project::head(committed_project(&root)?)?;
+    for (state, expected) in [
+        ("reconcile", "reconciling"),
+        ("verify", "verifying"),
+        ("needs-rollback", "rolling-back"),
+        ("verify-rollback", "checking-rollback"),
+        ("staged", "deploying"),
+    ] {
+        let (dir, engine) = fixture()?;
+        let mut run = json!({"id":"demo","state":"landed","repo":{"Root":root,"Target":"refs/heads/main"},
+            "deploy_config":{"executable":"/bin/true","rollback":true},
+            "releases":[{"id":"first","state":"built","held":true,"destination":"test","commit":sha},
+                        {"id":"second","state":state,"destination":"test","commit":sha}]});
+        engine.save(&mut run, "seed")?;
+        let mut resumed =
+            engine.command("demo", json!({"kind":"resume-release","task":"first"}))?;
+        let next = release::next_job(
+            &mut resumed,
+            |entry| engine.store.destination_busy(entry),
+            dir.path(),
+        )?;
+        assert_eq!(next.context("both releases are stuck")?.0, "second");
+        assert_eq!(resumed["releases"][1]["state"], expected);
+        assert_eq!(resumed["releases"][0]["state"], "built");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failed_rollback_dispatch_keeps_the_destination_reserved_until_reconciliation() -> Result<()> {
+    let (dir, engine) = fixture()?;
+    let mut run = json!({"id":"promoted","state":"landed","detail":"sha",
+        "deploy_config":{"executable":"/bin/true","rollback":true},
+        "releases":[{"id":"release","state":"needs-rollback","destination":"test",
+            "last_effect":"deploy","digest":"new","previous":"old","commit":"sha"}]});
+    engine.save(&mut run, "seed")?;
+    let db = rusqlite::Connection::open(dir.path().join("swarm.sqlite"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject_release BEFORE INSERT ON events
+         WHEN NEW.kind='dispatched' BEGIN SELECT RAISE(ABORT,'lost dispatch'); END;",
+    )?;
+    engine.tick()?;
+    let pending = engine.store.get("promoted")?;
+    assert_eq!(pending["state"], "landed");
+    assert_eq!(pending["releases"][0]["state"], "uncertain");
+    assert_eq!(pending["releases"][0]["last_effect"], "deploy");
+    assert!(a(&pending["turns"]).is_empty());
+    let mut peer = json!({"id":"peer","state":"landed","deploy_config":{"executable":"/bin/true"},
+        "releases":[{"id":"next","state":"built","destination":"test"}]});
+    assert!(
+        release::next_job(
+            &mut peer,
+            |entry| engine.store.destination_busy(entry),
+            dir.path()
+        )?
+        .is_none()
+    );
+    db.execute_batch("DROP TRIGGER reject_release")?;
+    let mut retry = engine.command(
+        "promoted",
+        json!({"kind":"reconcile-release","task":"release"}),
+    )?;
+    let (_, job) = release::next_job(
+        &mut retry,
+        |entry| engine.store.destination_busy(entry),
+        dir.path(),
+    )?
+    .unwrap();
+    assert_eq!(job["release"]["Phase"], "readback");
+    release::finish(
+        &mut retry,
+        "release",
+        &json!({"text":r#"{"digest":"new","healthy":false}"#}),
+    )?;
+    assert_eq!(retry["releases"][0]["state"], "needs-rollback");
+    Ok(())
+}
+
+#[test]
+fn a_chat_error_after_landing_cannot_fail_an_unrelated_release() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let mut run = json!({"id":"approval","state":"landed","detail":"sha",
+        "deploy_config":{"executable":"/bin/true"},
+        "releases":[{"id":"release","state":"staged","destination":"test"}],
+        "input":{"attachments":[{"name":"missing.txt","path":"attachments/missing.txt","size":4}]},
+        "conversation":[{"id":"m1","role":"user","text":"Hello","state":"queued"}]});
+    engine.save(&mut run, "seed")?;
+    engine.tick()?;
+    let saved = engine.store.get("approval")?;
+    assert_eq!(saved["releases"][0]["state"], "staged");
+    assert_eq!(saved["conversation"][0]["state"], "failed");
+    assert!(!s(&saved["conversation"][0], "error").is_empty());
     Ok(())
 }
 
@@ -1352,6 +2113,44 @@ fn conflict_repairs_survive_suite_updates_allow_auto_repair_and_retry_cleanly() 
 }
 
 #[test]
+fn target_rebuild_retires_failed_alternatives_alongside_the_selected_candidate() -> Result<()> {
+    let (_dir, engine) = fixture()?;
+    let project = tempfile::tempdir()?;
+    let root = committed_project(project.path())?;
+    let repo = project::discover(root)?;
+    let base = repo.head.clone();
+    let mut run = json!({"id":"moved","state":"review","round":1,"policy":1,
+    "repo":repo,"recipe_approved":true,"input":{"delivery":"review"},
+    "tasks":[{"id":"t","state":"committed","commit":base}],
+    "candidates":[
+        {"id":"selected","round":1,"policy":1,"state":"passed","base":base,"commit":base},
+        {"id":"other","round":1,"policy":1,"state":"failed","base":base,"commit":base,
+         "detail":"Driver offline","log":"previous.log"}
+    ]});
+    project::clone_repo(root, &engine.integration_path(&run), &base, "integration")?;
+    engine.save(&mut run, "review")?;
+    project::git(
+        root,
+        &["commit", "--allow-empty", "-m", "Advance the target"],
+    )?;
+    let updated = engine.command("moved", json!({"kind":"land","candidate":"selected"}))?;
+    assert_eq!(updated["state"], "evaluating");
+    assert_eq!(updated["candidates"][1]["state"], "stale");
+    assert_eq!(updated["candidates"][1]["detail"], "Driver offline");
+    assert_eq!(updated["candidates"][1]["log"], "previous.log");
+    assert!(
+        engine
+            .command(
+                "moved",
+                json!({"kind":"recheck-candidate",
+        "candidate":"other","text":"Retry on the old base"})
+            )
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn qualified_branch_names_keep_the_full_target_on_start_and_landing() -> Result<()> {
     let (_dir, engine) = fixture()?;
     let project = tempfile::tempdir()?;
@@ -1365,7 +2164,7 @@ fn qualified_branch_names_keep_the_full_target_on_start_and_landing() -> Result<
         json!({"worker":{"kind":"custom","executable":std::env::current_exe()?}}),
     )?;
     assert_eq!(run["repo"]["Target"], target);
-    let integration = engine.integration(&run);
+    let integration = engine.integration_path(&run);
     project::git(
         &integration,
         &["commit", "--allow-empty", "-m", "Candidate"],
@@ -1410,7 +2209,7 @@ fn detached_head_landing_checks_ancestry_and_allows_retry_after_dirty_checkout()
     });
     project::clone_repo(
         root,
-        &engine.integration(&run),
+        &engine.integration_path(&run),
         &candidate,
         "swarm-integration",
     )?;
@@ -1502,7 +2301,7 @@ fn benchmark_routing_respects_the_planners_capability_pool() -> Result<()> {
     let mut tasks = vec![
         json!({"id":"debug","class":"debugging","goal":"Resolve ambiguity","worker":"strong","eligible_workers":["strong"]}),
     ];
-    validate_tasks(&tasks, &[], &run["input"]["workers"])?;
+    validate_tasks(&run, &tasks, &[])?;
     engine.assign(&run, &mut tasks);
     assert_eq!(tasks[0]["worker"], "strong");
     Ok(())
@@ -1699,7 +2498,12 @@ fn queued_blocker_recovers_after_an_unrelated_failed_review() -> Result<()> {
     let mut run = json!({"id":"preflight","project":"p","state":"working",
         "tasks":[{"id":"parent","state":"pending"},{"id":"check","parent":"parent","state":"blocked",
         "workspace":workspace,"base":base,"finding":"a ready milestone needs reviewed files and a validation summary"}]});
-    project::clone_repo(workspace, &engine.integration(&run), &base, "integration")?;
+    project::clone_repo(
+        workspace,
+        &engine.integration_path(&run),
+        &base,
+        "integration",
+    )?;
     observe(
         &mut run,
         "worker-completed",

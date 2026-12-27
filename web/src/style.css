@@ -166,6 +166,7 @@ legend { font-size: .91rem; font-weight: 600; }
 .checkbox { flex-wrap: nowrap; min-height: 44px; }
 summary { cursor: pointer; min-height: 44px; padding: .7rem 0; font-weight: 550; }
 .answer > button { margin-inline-end: .45rem; }
+.question-choices > button { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 .decision { background: var(--clay-wash); }
 .decision h2 { margin-top: 0; }
 .check-list { padding-inline-start: 1.5rem; }

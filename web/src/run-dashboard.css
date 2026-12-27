@@ -41,6 +41,7 @@
 .review-ready a:hover { background:var(--action-hover); }
 .run-decision .answer { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.65rem 1rem; align-items:end; border-color:color-mix(in srgb,var(--amber) 32%,var(--line)); }
 .run-decision .answer .markdown { grid-column:1/-1; }
+.run-decision .question-choices { grid-column:1/-1; margin:0; }
 .run-decision .answer p { color:var(--ink); font-weight:570; margin:0; }
 .run-decision .answer textarea,.run-decision .answer button { margin:0; }
 .dashboard-card.dashboard-metrics { grid-column:2; }

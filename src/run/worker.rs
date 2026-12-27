@@ -68,7 +68,7 @@ pub(super) fn shared_skills(cwd: &Path, integration: &Path, home: Option<&Path>)
 
 impl Engine {
     pub(super) fn plan(&self, r: &mut Value) -> Result<()> {
-        let dir = self.integration(r);
+        let dir = self.integration(r)?;
         let base = work_base(r);
         let subdir = s(&r["repo"], "Subdir");
         let files = project::planning_files(&dir, base, subdir)?;
@@ -117,14 +117,14 @@ impl Engine {
                 ("prior_ids", prior),
             ],
         );
-        let dir = self.coordinator_dir(r)?;
+        let dir = project::checkout_subdir(Path::new(&dir), subdir)?;
         let req = json!({"role":"coordinator","profile":r["profiles"][s(inp,"coordinator")],"dir":dir,"prompt":prompt,"session":s(r,"session")});
         self.agent_turn(r, "plan", "", req)
     }
     pub(super) fn worker(&self, r: &mut Value, i: usize) -> Result<()> {
         let mut t = r["tasks"][i].clone();
         let id = s(&t, "id").to_owned();
-        let integ = self.integration(r);
+        let integ = self.integration(r)?;
         let mut dir = s(&t, "workspace").to_owned();
         if dir.is_empty() {
             if !a(&t["donors"]).is_empty()
@@ -135,7 +135,7 @@ impl Engine {
                         && a(&t["donors"]).first() == Some(&p["candidate"])
                 })
             {
-                let base = project::target_head(s(&r["repo"], "Root"), s(&r["repo"], "Target"))?;
+                let base = saved_target_head(&r["repo"])?;
                 project::fetch(&integ, s(&r["repo"], "Root"), &base)?;
                 t["repair_base"] = json!(base);
             }
@@ -150,11 +150,7 @@ impl Engine {
                     self.save(r, "worker-folder-created")?;
                     directory.keep()
                 } else {
-                    ensure!(
-                        folder.canonicalize()? == folder
-                            && folder.parent() == Some(selected.as_path()),
-                        "working folder has moved"
-                    );
+                    workspace::check_folder(r, folder)?;
                     folder.to_owned()
                 }
             } else {
@@ -166,7 +162,7 @@ impl Engine {
                 s(&t, "repair_base")
             };
             let mut path = parent.join(&id);
-            if path.exists() {
+            if path.symlink_metadata().is_ok() {
                 path.set_file_name(format!("{id}-{}", uid()));
             }
             dir = path.to_string_lossy().into_owned();
@@ -211,11 +207,14 @@ impl Engine {
             }
             t["base"] = json!(project::head(&dir)?);
             t["workspace"] = json!(dir);
-        } else if let Some(sha) = recoverable_commit(&t) {
-            r["tasks"][i]["finding"] =
-                json!("Recovered the verified commit from the worker checkout.");
-            self.save_commit(r, i, &sha)?;
-            return self.save(r, "commit-recovered");
+        } else {
+            self.check_worker_workspace(r, &dir)?;
+            if let Some(sha) = recoverable_commit(&t) {
+                r["tasks"][i]["finding"] =
+                    json!("Recovered the verified commit from the worker checkout.");
+                self.complete_worker(r, i, &sha, false)?;
+                return self.save(r, "commit-recovered");
+            }
         }
         let mut delegated = vec![];
         for child in a(&r["tasks"]) {
@@ -303,10 +302,6 @@ impl Engine {
             r["tasks"][i] = t;
         })
     }
-    pub(super) fn save_commit(&self, r: &mut Value, i: usize, reported: &str) -> Result<()> {
-        self.complete_worker(r, i, reported, false)
-    }
-
     fn complete_worker(
         &self,
         r: &mut Value,
@@ -391,7 +386,7 @@ impl Engine {
         let parent = s(t, "parent").to_owned();
         let mut finding = s(t, "finding").to_owned();
         project::import_commit(
-            &self.integration(r),
+            &self.integration(r)?,
             dir,
             &sha,
             &format!("refs/swarm/milestones/{id}/{sha}"),
@@ -399,7 +394,7 @@ impl Engine {
         let dirty = project::status(dir).is_ok_and(|x| !x.is_empty());
         let t = &mut r["tasks"][i];
         t["state"] = json!("committed");
-        t["completed_at"] = json!(chrono::Utc::now().timestamp_millis());
+        t["completed_at"] = json!(jiff::Timestamp::now().as_millisecond());
         t["commit"] = json!(sha);
         t["question"] = json!("");
         t["reply"] = json!("");
@@ -438,9 +433,11 @@ impl Engine {
                 }
                 if !children_pending(r, id)
                     && !held(r, id)
+                    && !s(t, "workspace").is_empty()
+                    && self.check_worker_workspace(r, s(t, "workspace")).is_ok()
                     && let Some(sha) = recoverable_commit(t)
                 {
-                    return self.save_commit(r, i, &sha);
+                    return self.complete_worker(r, i, &sha, false);
                 }
                 bail!("{}", s(res, "error"));
             }
@@ -479,15 +476,21 @@ impl Engine {
                 "committed" | "ready" | "verified" => {
                     if !r["tasks"][i]["mail_wait"].is_null() {
                         r["tasks"][i]["state"] = json!("question");
-                    } else if !mailbox::review_handoff(&mut r["tasks"][i], turn, &outcome)? {
                         return Ok(());
-                    } else if children_pending(r, id)
+                    }
+                    if !mailbox::review_handoff(&mut r["tasks"][i], turn, &outcome)? {
+                        return Ok(());
+                    }
+                    if children_pending(r, id)
                         || held(r, id)
                         || (num(&r["tasks"][i]["delivered"]) as usize)
                             < a(&r["tasks"][i]["notes"]).len()
                     {
                         r["tasks"][i]["state"] = json!("pending");
-                    } else if outcome["status"] == "ready" {
+                        return Ok(());
+                    }
+                    self.check_worker_workspace(r, s(&r["tasks"][i], "workspace"))?;
+                    if outcome["status"] == "ready" {
                         let t = &r["tasks"][i];
                         let source = self
                             .root(r)
@@ -512,7 +515,7 @@ impl Engine {
                             &strings(&t["paths"]),
                             message,
                         )?;
-                        self.save_commit(r, i, &sha)?
+                        self.complete_worker(r, i, &sha, false)?
                     } else {
                         self.complete_worker(
                             r,
@@ -608,9 +611,13 @@ impl Engine {
                 r["tasks"][i]["failed_receipt"] = json!({"status":outcome["status"],"commit":outcome["commit"],"message":outcome["message"]});
             }
         }
-        let task = &mut r["tasks"][i];
+        let task = &r["tasks"][i];
         if task["state"] == "blocked" && !s(task, "workspace").is_empty() {
-            task["blocked_head"] = json!(project::head(s(task, "workspace")).ok());
+            let dir = s(task, "workspace");
+            let head = self
+                .check_worker_workspace(r, dir)
+                .and_then(|()| project::head(dir));
+            r["tasks"][i]["blocked_head"] = json!(head.ok());
         }
         Ok(())
     }

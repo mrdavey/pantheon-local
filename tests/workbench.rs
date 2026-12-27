@@ -45,8 +45,8 @@ impl Harness {
             ("SWARM_TEST_CHAT_GATE".into(), dir.path().join("chat-gate")),
         ]);
         let svc = Service::with_profiles(dir.path(), env, &profiles)?;
-        let now = chrono::Utc::now();
-        let row = |model, effort, score, cost| json!({"model":model,"effort":effort,"agent":"Fixture Agent","class":"terminal","suite":"Fixture Bench","source":"https://example.invalid/benchmark","date":now.date_naive(),"score":score,"cost_per_trial":cost});
+        let now = jiff::Timestamp::now();
+        let row = |model, effort, score, cost| json!({"model":model,"effort":effort,"agent":"Fixture Agent","class":"terminal","suite":"Fixture Bench","source":"https://example.invalid/benchmark","date":jiff::tz::Offset::UTC.to_datetime(now).date(),"score":score,"cost_per_trial":cost});
         fs::write(
             svc.state.join("benchmark-cache.json"),
             serde_json::to_vec(
@@ -1041,7 +1041,7 @@ fn agent_messages(h: &Harness) -> Result<()> {
     let test = json!({"id":"milestone:foundation","name":"Test worker","milestone":"foundation"});
     let first = "a".repeat(64);
     let second = "b".repeat(64);
-    let at = chrono::Utc::now().timestamp_millis();
+    let at = jiff::Timestamp::now().as_millisecond();
     let mut question = json!({"id":first,"sequence":1,"round":1,"kind":"question","at":at,"sender":worker,
         "text":"What should the endpoint return on the final page?","replies":1,
         "recipients":[{"identity":coordinator,"state":"included","at":at}]});
@@ -1162,7 +1162,7 @@ scenario!(
 fn blocked_milestone(h: &Harness) -> Result<()> {
     let brief =
         "Goal\nRecover the fixture milestone\n\nRequirements\nUse the reviewed worker files.";
-    let run = h.svc.post("/runs",&json!({"path":h.repo("recovery")?,"prompt":brief,"coordinator":"first","workers":["writer"],"recipe":{"checks":[["true"]]}}))?;
+    let run = h.svc.post("/runs",&json!({"path":h.repo("recovery")?,"prompt":brief,"coordinator":"first","workers":["writer"],"token_target":500_000,"recipe":{"checks":[["true"]]}}))?;
     let path = common::run_path(&run)?;
     h.goto()?;
     h.click("Collapse sidebar")?;
@@ -1216,7 +1216,14 @@ fn blocked_milestone(h: &Harness) -> Result<()> {
     );
     git(workspace, &["add", "export.txt"])?;
     git(workspace, &["commit", "-m", "Record reviewed export"])?;
+    delay_browser_request(&h.b, "POST", &path, false)?;
     h.click("Retry milestone")?;
+    wait_for_delayed_request(&h.b)?;
+    h.svc.post(
+        &path,
+        &json!({"kind":"rename", "text":"Recover the fixture milestone"}),
+    )?;
+    release_browser_request(&h.b)?;
     h.run_button("Recover the fixture milestone").click()?;
     h.b.role("heading", "Recover the fixture milestone")
         .visible()?;
@@ -1226,6 +1233,7 @@ fn blocked_milestone(h: &Harness) -> Result<()> {
         .click()?;
     h.b.text("Recovered the verified commit from the worker checkout.")
         .visible()?;
+    ensure!(h.svc.get(&path)?["input"]["token_target"] == 500_000);
     let duration =
         h.b.xpath("//time[@aria-label='Completed in']")
             .attr("datetime")?;
@@ -1286,7 +1294,7 @@ fn turn_activity(h: &Harness) -> Result<()> {
             .any(|row| row["at"].is_i64()),
         "native output was not timestamped"
     );
-    let two_minutes_ago = chrono::Utc::now().timestamp_millis() - 120_000;
+    let two_minutes_ago = jiff::Timestamp::now().as_millisecond() - 120_000;
     // The native adapters save JSON lines. The browser must read both contracts.
     let events = [
         json!({"type":"agent_thought_chunk","text":"private-fixture"}),
@@ -1380,10 +1388,10 @@ fn activity_during_run_updates(h: &Harness) -> Result<()> {
     h.run_button("Quote export").click()?;
     h.click("Agents")?;
 
-    let (started, release) = h.proxy.hold_activity();
+    let (started, release) = h.proxy.hold_page("/activity");
     h.click("Activity Log")?;
     started.recv_timeout(std::time::Duration::from_secs(10))?;
-    let (refreshed, release_refresh) = h.proxy.hold_activity();
+    let (refreshed, release_refresh) = h.proxy.hold_page("/activity");
     h.svc.post(
         &path,
         &json!({"kind":"rename", "text":"Export with live updates"}),
@@ -1436,7 +1444,7 @@ fn live_turn_log(h: &Harness) -> Result<()> {
         writeln!(
             writer,
             "{}",
-            json!({"type":"stdout","text":format!("Live output {i}"),"logged_at":chrono::Utc::now().timestamp_millis()})
+            json!({"type":"stdout","text":format!("Live output {i}"),"logged_at":jiff::Timestamp::now().as_millisecond()})
         )?;
     }
     let first = log.xpath(".//article[1]");
@@ -1450,7 +1458,7 @@ fn live_turn_log(h: &Harness) -> Result<()> {
     writeln!(
         writer,
         "{}",
-        json!({"type":"stdout","text":"Arrived while reading","logged_at":chrono::Utc::now().timestamp_millis()})
+        json!({"type":"stdout","text":"Arrived while reading","logged_at":jiff::Timestamp::now().as_millisecond()})
     )?;
     h.button("Show newer output").visible()?;
     selected.focused()?;
@@ -1481,7 +1489,7 @@ fn live_turn_log(h: &Harness) -> Result<()> {
     writeln!(
         writer,
         "{}",
-        json!({"type":"stdout","text":"Another update","logged_at":chrono::Utc::now().timestamp_millis()})
+        json!({"type":"stdout","text":"Another update","logged_at":jiff::Timestamp::now().as_millisecond()})
     )?;
     h.button("Show newer output").visible()?;
     first.contains("Live output 3")?;
@@ -1820,13 +1828,52 @@ fn discovered_model(h: &Harness) -> Result<()> {
     h.b.label("Model name on the benchmark")
         .value("local/writer-two")?;
     h.b.label("Benchmark effort").value("high")?;
+    h.click("Close dialog")?;
+
+    h.button("Use Codex").absent()?;
+    fs::write(h.dir.path().join("signed-in"), "")?;
+    delay_browser_request(&h.b, "GET", "/setup/status", true)?;
+    h.click("Check again")?;
+    wait_for_delayed_request(&h.b)?;
+    h.click("Settings for Hermes · desktop-work")?;
+    h.b.label("Model ID").fill("local/writer-custom")?;
     h.b.label("Model name on the benchmark")
         .fill("Explicit match")?;
     h.click("Save model settings")?;
     h.b.text("Saved for new runs.").visible()?;
+    // The CLI's reported effort belongs to the native default model.
+    h.b.label("Benchmark effort").value("")?;
+    release_browser_request(&h.b)?;
+    h.click("Close dialog")?;
+    h.button("Use Codex").visible()?;
+    h.click("Settings for Hermes · desktop-work")?;
+    h.b.label("Model ID").value("local/writer-custom")?;
+    h.b.label("Model name on the benchmark")
+        .value("Explicit match")?;
+    h.b.label("Benchmark effort").value("")?;
     h.click("Use detected settings")?;
     h.b.label("Model name on the benchmark")
         .value("local/writer-two")?;
+    h.click("Close dialog")?;
+    h.click("Settings for Hermes · desktop-work")?;
+    h.b.label("Model name on the benchmark")
+        .fill("First save")?;
+    delay_browser_request(&h.b, "POST", "/setup/model", true)?;
+    h.click("Save model settings")?;
+    wait_for_delayed_request(&h.b)?;
+    h.click("Close dialog")?;
+    h.click("Settings for Hermes · desktop-work")?;
+    h.button("Saving model settings…").enabled(false)?;
+    h.b.label("Model name on the benchmark").enabled(false)?;
+    release_browser_request(&h.b)?;
+    h.b.label("Model name on the benchmark")
+        .value("First save")?;
+    h.b.label("Model name on the benchmark")
+        .fill("Second save")?;
+    h.click("Save model settings")?;
+    h.b.text("Saved for new runs.").visible()?;
+    h.b.label("Model name on the benchmark")
+        .value("Second save")?;
     h.no_overflow()
 }
 scenario!(
@@ -2071,6 +2118,167 @@ fn run_dashboard(h: &Harness) -> Result<()> {
     Ok(())
 }
 scenario!(desktop_run_dashboard, mobile_run_dashboard, run_dashboard);
+
+fn delay_browser_request(
+    browser: &Browser,
+    method: &str,
+    path: &str,
+    forward_first: bool,
+) -> Result<()> {
+    browser.eval(
+        r#"
+        const [method, path, forwardFirst] = arguments;
+        const forward = window.fetch;
+        const send = (url, options) => forward.call(window, url, options);
+        window.fetch = async (url, options) => {
+            if (url !== path || options?.method !== method) return send(url, options);
+            window.fetch = forward;
+            const response = forwardFirst ? await send(url, options) : null;
+            await new Promise(resolve => { window.releaseRequest = resolve; });
+            return response ?? send(url, options);
+        };
+        "#,
+        vec![
+            json!(method),
+            json!(format!("/api{path}")),
+            json!(forward_first),
+        ],
+    )?;
+    Ok(())
+}
+
+fn wait_for_delayed_request(browser: &Browser) -> Result<()> {
+    until("the delayed request", || {
+        Ok(
+            (browser.eval("return typeof window.releaseRequest === 'function'", vec![])? == true)
+                .then_some(()),
+        )
+    })
+}
+
+fn release_browser_request(browser: &Browser) -> Result<()> {
+    browser.eval(
+        "window.releaseRequest(); delete window.releaseRequest;",
+        vec![],
+    )?;
+    Ok(())
+}
+
+fn answer_stays_with_its_question(h: &Harness) -> Result<()> {
+    let run = h.svc.post(
+        "/runs",
+        &json!({"path":h.repo("question-race")?, "prompt":"Build the team export",
+            "coordinator":"first", "workers":["writer", "writer-two"]}),
+    )?;
+    let path = common::run_path(&run)?;
+    h.svc.wait_state(&path, "question")?;
+    h.proxy.inject(Once::RevisedPlan);
+    h.goto()?;
+    h.run_button("Build the team export").click()?;
+    let b = &h.b;
+    let answer = b.label("Which date format?");
+    let choice = h.button("US dates");
+    let option = b
+        .xpath("//button[contains(.,'preferred date format')]")
+        .rect()?;
+    let form = b
+        .xpath("//form[.//textarea[@aria-label='Which date format?']]")
+        .rect()?;
+    h.capture("answer-options")?;
+    ensure!(
+        option["width"].as_f64().unwrap() <= form["width"].as_f64().unwrap(),
+        "a suggested answer extends outside the form"
+    );
+    ensure!(
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap()
+            <= answer.rect()?["y"].as_f64().unwrap(),
+        "the suggested answers squeezed the editor into the button column"
+    );
+    if h.mobile {
+        choice.tap()?;
+    } else {
+        choice.focus()?;
+        b.key("\u{e007}")?;
+    }
+    answer.value("US dates")?;
+    h.click("Milestones")?;
+    h.button("ISO dates").visible()?;
+    answer.value("US dates")?;
+    answer.fill("US dates in the preview")?;
+    b.label("Which layout?").absent()?;
+    delay_browser_request(b, "POST", &path, false)?;
+    h.click("Send answer")?;
+    wait_for_delayed_request(b)?;
+
+    h.svc
+        .post(&path, &json!({"kind":"answer", "text":"ISO dates"}))?;
+    b.label("What should the export optimize?").visible()?;
+    release_browser_request(b)?;
+    b.text("the run changed; review its current state and retry")
+        .visible()?;
+    let latest = h.svc.get(&path)?;
+    ensure!(latest["question"] == "What should the export optimize?");
+    ensure!(latest["inbox"][0]["answer"] == "ISO dates");
+    ensure!(latest["inbox"][1]["state"] == "open");
+
+    b.label("What should the export optimize?")
+        .fill("readability")?;
+    delay_browser_request(b, "POST", &path, false)?;
+    h.click("Send answer")?;
+    wait_for_delayed_request(b)?;
+    h.svc
+        .post(&path, &json!({"kind":"rename", "text":"Team export"}))?;
+    release_browser_request(b)?;
+    until(
+        "the answer to the second question to survive a concurrent rename",
+        || Ok((h.svc.get(&path)?["inbox"][1]["answer"] == "readability").then_some(())),
+    )
+}
+scenario!(
+    desktop_answer_stays_with_its_question,
+    mobile_answer_stays_with_its_question,
+    answer_stays_with_its_question
+);
+
+fn delayed_revision_preserves_destination(h: &Harness) -> Result<()> {
+    let run = h.svc.post(
+        "/runs",
+        &json!({"path":h.repo("late-revision")?, "prompt":"Add quote export",
+            "coordinator":"first", "workers":["writer"], "delivery":"review"}),
+    )?;
+    let path = common::run_path(&run)?;
+    h.svc.wait_state(&path, "question")?;
+    h.svc
+        .post(&path, &json!({"kind":"answer", "text":"private"}))?;
+    h.svc.wait_state(&path, "review")?;
+    h.goto()?;
+    h.run_button("Quote export").click()?;
+    h.click("Implementations")?;
+    h.click("Request change")?;
+    let b = &h.b;
+    b.label("What should the team change before you merge?")
+        .fill("Clarify the export message.")?;
+    delay_browser_request(b, "POST", &path, true)?;
+    h.click("Request revision")?;
+    wait_for_delayed_request(b)?;
+
+    b.eval("history.back()", vec![])?;
+    h.click("Experiment")?;
+    h.click("Give feedback")?;
+    let field = b.label("Feedback for the coordinator");
+    field.fill("A new draft for this view.")?;
+    let url = b.url()?;
+    ensure!(url.contains("detail=feedback"));
+    release_browser_request(b)?;
+    h.button("Send feedback").enabled(true)?;
+    ensure!(b.url()? == url);
+    field.value("A new draft for this view.")
+}
+scenario!(
+    desktop_delayed_revision_preserves_destination,
+    mobile_delayed_revision_preserves_destination,
+    delayed_revision_preserves_destination
+);
 
 fn runs_navigation(h: &Harness) -> Result<()> {
     let seed = |repo, prompt| {
@@ -2487,8 +2695,22 @@ fn run_metrics(h: &Harness) -> Result<()> {
     let path = common::run_path(&run)?;
     h.svc.wait_state(&path, "question")?;
     h.goto()?;
+    // An idle planning turn may have no usage receipt. Give it a deterministic
+    // duration without delaying the browser suite or changing the stored run.
+    b.eval(
+        r#"const forward = window.fetch, start = Date.parse(arguments[0]);
+           window.fetch = async (...args) => {
+             if (!args[0].includes("/metrics?")) return forward(...args);
+             window.fetch = forward;
+             const report = await (await forward(...args)).json();
+             report.turns[0].samples = [];
+             report.turns[0].finished = start + 125000;
+             return Response.json(report);
+           };"#,
+        vec![run["started"].clone()],
+    )?;
     h.run_button("Quote export").click()?;
-    b.xpath("//dt[.='Elapsed']/following-sibling::dd[contains(.,'s') and not(*)]")
+    b.xpath("//dt[.='Elapsed']/following-sibling::dd[.='2m 5s']")
         .visible()?;
     h.proxy.inject(Once::MetricsFailure);
     b.eval(
@@ -2602,9 +2824,70 @@ fn run_metrics(h: &Harness) -> Result<()> {
     b.goto(&(b.url()? + "&from=9000000000000000&to=9000000000000001"))?;
     tokens.contains("10")?;
     b.label("Token usage over time, cumulative").visible()?;
+    // Cancellation can publish usage after the stop. Keep those tokens visible
+    // without extending the run clock to the later receipt.
+    let stopped = h.svc.post(&path, &json!({"kind":"stop"}))?;
+    h.button("Pause live updates").absent()?;
+    let elapsed = b.xpath("//dt[.='Elapsed time']/following-sibling::dd");
+    let frozen = elapsed.text_content()?;
+    let chat = common::item(&stopped["turns"], "role", &json!("chat"))?;
+    let usage = h
+        .svc
+        .state
+        .join("runs")
+        .join(run["id"].as_str().unwrap())
+        .join("turns")
+        .join(chat["id"].as_str().unwrap())
+        .join("usage.json");
+    let mut samples: Value = serde_json::from_slice(&fs::read(&usage)?)?;
+    let stop = stopped["stopped_at"]
+        .as_str()
+        .context("stop time")?
+        .parse::<jiff::Timestamp>()?;
+    samples.as_array_mut().unwrap().last_mut().unwrap()["at"] =
+        json!(stop.as_millisecond() + 120_000);
+    fs::write(usage, serde_json::to_vec(&samples)?)?;
+    b.reload()?;
+    tokens.contains("10")?;
+    ensure!(elapsed.text_content()? == frozen);
     h.no_overflow()
 }
 scenario!(desktop_run_metrics, mobile_run_metrics, run_metrics);
+
+fn metrics_during_run_updates(h: &Harness) -> Result<()> {
+    let run = h.svc.post(
+        "/runs",
+        &json!({"path":h.repo("slow-metrics")?,
+        "prompt":"Add quote export","coordinator":"first","workers":["writer"]}),
+    )?;
+    let path = common::run_path(&run)?;
+    h.svc.wait_state(&path, "question")?;
+    h.goto()?;
+    let (started, release) = h.proxy.hold_page("/metrics");
+    h.run_button("Quote export").click()?;
+    started.recv_timeout(std::time::Duration::from_secs(10))?;
+    let (refreshed, release_refresh) = h.proxy.hold_page("/metrics");
+    h.svc
+        .post(&path, &json!({"kind":"chat","text":"Stream this answer"}))?;
+    let agents = h.b.xpath("//dt[.='Agents working']/following-sibling::dd");
+    agents.contains("1")?;
+
+    // Changing the polling interval must not discard the first usable read.
+    let _ = release.send(());
+    h.click("Settled token breakdown")?;
+    let total = h.b.xpath("//dt[.='Entire run']/following-sibling::dd");
+    total.contains("5")?;
+    refreshed.recv_timeout(std::time::Duration::from_secs(10))?;
+    fs::write(h.dir.path().join("chat-gate"), "")?;
+    agents.contains("0")?;
+    let _ = release_refresh.send(());
+    total.contains("10")
+}
+scenario!(
+    desktop_metrics_during_run_updates,
+    mobile_metrics_during_run_updates,
+    metrics_during_run_updates
+);
 
 fn settled_token_receipts(h: &Harness) -> Result<()> {
     let run = h.svc.post("/runs", &json!({"path":h.repo("usage")?, "prompt":"Measure tariff lookup", "coordinator":"first","workers":["writer"]}))?;
@@ -2721,8 +3004,11 @@ fn stacked_metrics(h: &Harness) -> Result<()> {
     h.svc
         .post(&path, &json!({"kind":"answer","text":"private"}))?;
     let run = h.svc.wait_state(&path, "review")?;
-    let at = chrono::DateTime::parse_from_rfc3339(run["started"].as_str().context("run start")?)?
-        .timestamp_millis();
+    let at = run["started"]
+        .as_str()
+        .context("run start")?
+        .parse::<jiff::Timestamp>()?
+        .as_millisecond();
     let folder = h
         .svc
         .state
@@ -2922,9 +3208,36 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
       const picker = document.querySelector('input[aria-label="Chat attachments"]'); picker.files = dt.files;
       picker.dispatchEvent(new Event("change",{bubbles:true}));"#,vec![])?;
     h.button("Remove work-notes.txt").visible()?;
+    // Lose the response after the daemon stored the file. With the initial
+    // readback also offline, retry the unchanged draft after leaving the run.
+    h.proxy.inject(Once::LostMessageResponse);
+    h.proxy.inject(Once::RunReadFailure);
     h.click("Send")?;
+    b.text("Couldn’t send. Try again.").visible()?;
+    h.click("Runs")?;
+    h.run_button("Quote export").click()?;
+    h.click("Coordinator chat")?;
+    h.click("Full screen coordinator chat")?;
+    b.label("Message").value("Read the attachment")?;
+    h.button("Remove work-notes.txt").visible()?;
+    delay_browser_request(b, "POST", &path, true)?;
+    h.click("Send")?;
+    wait_for_delayed_request(b)?;
+    b.label("Message").fill("Keep this new draft")?;
+    release_browser_request(b)?;
     b.role("log", "Coordinator conversation")
         .contains("The notes ask to measure receipt latency.")?;
+    h.button("Remove work-notes.txt").absent()?;
+    b.label("Message").value("Keep this new draft")?;
+    let latest = h.svc.get(&path)?;
+    ensure!(
+        common::rows(&latest["conversation"])
+            .iter()
+            .filter(|m| m["role"] == "user" && m["text"] == "Read the attachment")
+            .count()
+            == 1,
+        "retry duplicated a chat message and its attachment"
+    );
     h.no_overflow()?;
     h.capture("chat-tab")?;
     b.eval("history.back()", vec![])?;
@@ -2939,6 +3252,9 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
         json!({"features":[{"name":"prefers-reduced-motion","value":if h.mobile {"reduce"} else {"no-preference"}}]}),
     )?;
     let create = h.button("Request milestones");
+    // For a lost proposal response, readback should reconnect the dialog to
+    // the already-running turn without another click.
+    h.proxy.inject(Once::LostMessageResponse);
     if h.mobile {
         create.tap()?;
     } else {

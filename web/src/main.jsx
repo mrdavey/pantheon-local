@@ -11,7 +11,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
 import { WorkbenchHeader, RunFooter } from "./workbench-shell";
 import { LayoutDashboard, PackageCheck, ListTree, Activity, ChartNoAxesCombined, FlaskConical, MessageSquare, MessagesSquare, Users, Layers, Inbox as InboxIcon, Settings, FolderOpen, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { changeRoute, useRoute, destination, runDestination } from "./navigation";
+import { captureRoute, changeRoute, useRoute, destination, runDestination } from "./navigation";
 import { RunFamily } from "./run-family";
 import { RunDashboard } from "./run-dashboard";
 import { ActivityLog } from "./activity-log";
@@ -29,8 +29,8 @@ import { Markdown } from "./markdown.jsx";
 import { runTitle, runProjectPath, runInitials, shortSummary, activeInboxItem, inboxItems } from "./run-summary.js";
 import { AgentSetup } from "./setup.jsx";
 import { Brief } from "./brief.jsx";
-import { Experiment, Inbox, ReleaseList } from "./experiments.jsx";
-import { Conversation } from "./conversation.jsx";
+import { Experiment, Inbox, QuestionChoices, ReleaseList } from "./experiments.jsx";
+import { Conversation, forgetConversation } from "./conversation.jsx";
 import { branchName } from "./review.jsx";
 
 import "./workspace.css";
@@ -76,10 +76,11 @@ async function api(path, body, signal) {
   return response.json();
 }
 
-function Question({ text, onAnswer, busy, submitLabel = "Send answer" }) {
+function Question({ text, choices, onAnswer, busy, submitLabel = "Send answer" }) {
   const [answer, setAnswer] = useState("");
-  return <form className="answer" onSubmit={(event) => { event.preventDefault(); onAnswer(answer); }}>
+  return <form className="answer" onSubmit={(event) => { event.preventDefault(); if (!busy && answer.trim()) onAnswer(answer); }}>
     <Markdown>{text}</Markdown>
+    <QuestionChoices choices={choices} onChoose={setAnswer} />
     <Textarea aria-label={text} required rows={2} value={answer} onChange={(event) => setAnswer(event.target.value)} />
     <Button variant="default" className="primary" type="submit" disabled={busy || !answer.trim()}>{submitLabel}</Button>
   </form>;
@@ -146,7 +147,8 @@ function Candidate({ route, run, candidate, act, busy, name, landed, explain, op
       </div>
       {panel === "revision" && <Dialog title="Request a change" onClose={() => show(null)}>
         <Question text="What should the team change before you merge?" submitLabel="Request revision" busy={busy} onAnswer={async (text) => {
-          if (await act({ kind: "change", candidate: candidate.id, text })) show(null);
+          const stillHere = captureRoute();
+          if (await act({ kind: "change", candidate: candidate.id, text }) && stillHere()) show(null);
         }} /></Dialog>}
     </>}
     {landed && <div className="actions">
@@ -185,7 +187,7 @@ function RunView({ runs, implementations, projectIssues, run, send, perform, bus
   const tabs = {dashboard:"dashboard",milestones:"work",agents:"agents",chat:"chat",messages:"messages",activity:"activity",metrics:"metrics",experiment:"experiment"};
   if (implementations.length) tabs.implementations = "implementations";
   useEffect(() => {
-    if (!Object.hasOwn(tabs, route.tab)) changeRoute({tab: "dashboard"}, {replace:true});
+    if (!Object.hasOwn(tabs, route.tab)) changeRoute({tab:"dashboard", candidate:null, detail:null, file:null}, {replace:true});
   }, [run.id, route.tab, implementations.length]);
   const agentsView = ["agents", "messages", "activity"].includes(route.tab);
   const view = route.tab === "agents" && ["messages", "activity"].includes(route.section)
@@ -233,10 +235,13 @@ function RunView({ runs, implementations, projectIssues, run, send, perform, bus
   }, [view, implementations.length]);
 
   const projectPath = runProjectPath(run);
-  const showQuestion = run.state === "question" && run.question;
-  const questionVisible = showQuestion && ["work", "dashboard"].includes(view);
+  // Coordinator revisions replace the inbox item but can leave run.question unchanged.
+  const planQuestion = run.state === "question" && run.inbox?.findLast(question =>
+    question.source === "plan" && question.state === "open");
+  const questionText = run.state === "question" && (planQuestion?.text || run.question);
+  const questionVisible = questionText && ["work", "dashboard"].includes(view);
   const sameQuestion = questionVisible && projectIssues.length === 1 && projectIssues[0].run.id === run.id &&
-    projectIssues[0].issue.text === run.question;
+    projectIssues[0].issue.id === planQuestion?.id;
   return <section className="panel run-workspace">
     <header className="run-heading">
       <div className="run-crumb"><a href="?page=runs" onClick={event => { if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) {event.preventDefault(); openRun("runs");} }}>Runs</a> <span>/</span> {run.id.slice(0,8)}</div>
@@ -268,7 +273,10 @@ function RunView({ runs, implementations, projectIssues, run, send, perform, bus
     <Conversation {...{ run, act, busy, api, chatRequest, openMilestone }} onOpenActivity={openActivity} expanded={view === "chat"} replyId={route.reply} onExpand={expandChat} onDock={() => lastView.current ? changeRoute(lastView.current, {reset:true}) : setTab("dashboard")} />
     <div className="run-decision" hidden={view !== "work" && view !== "dashboard"}>
     {view === "work" && run.detail && !landed && <div className="notice" role="status"><Markdown>{run.detail}</Markdown></div>}
-    {showQuestion && <Question key={run.question} text={run.question} busy={busy} onAnswer={(text) => act({ kind: "answer", text })} />}
+    {questionText && <Question key={planQuestion ? `${planQuestion.id}:${planQuestion.revision}` : questionText}
+      text={questionText} choices={planQuestion?.choices} busy={busy} onAnswer={text => act(planQuestion
+        ? { kind: "answer-inbox", task: planQuestion.id, text }
+        : { kind: "answer", text })} />}
 
     </div>
     {view === "implementations" && <section aria-label="Successful implementations">
@@ -284,7 +292,7 @@ function RunView({ runs, implementations, projectIssues, run, send, perform, bus
     {(experimentOpened || view === "experiment") && <div hidden={view !== "experiment"}><Experiment active={view === "experiment"} {...{ run, act, perform, api, busy, openRun, explain }} /></div>}
     {(workOpened || view === "work") && <div hidden={view !== "work"} className="work-view">
       <Suspense fallback={view === "work" ? <Loading>Loading milestones…</Loading> : null}>
-        <Milestones route={route} selected={selectedTask} setSelected={setSelectedTask} {...{run,api,act,busy,explain,openProposalReply,openMessages}} question={task => <Question text={task.question} busy={busy} onAnswer={text => act({kind:"answer",text,task:task.id})} />}/>
+        <Milestones route={route} selected={selectedTask} setSelected={setSelectedTask} {...{run,api,act,busy,explain,openProposalReply,openMessages}} question={task => <Question key={task.question} text={task.question} busy={busy} onAnswer={text => act({kind:"answer",text,task:task.id})} />}/>
       </Suspense>
     </div>}
     </div>
@@ -299,6 +307,13 @@ function decisionInputs(run, command) {
     return JSON.stringify((command.text === "question" ? run.inbox : run.tasks)?.find(item => item.id === command.task));
   }
   if (command.kind === "answer-inbox") return JSON.stringify(run.inbox?.find((q) => q.id === command.task));
+  if (command.kind === "resume") {
+    const tasks = (run.tasks || []).slice(run.task_start || 0).filter(task =>
+      command.task ? task.id === command.task : ["blocked", "interrupted"].includes(task.state));
+    return JSON.stringify([run.state, run.stopped_from, run.generation, run.round, run.policy, run.observer_error,
+      command.tokens == null ? null : run.input.token_target,
+      tasks.map(task => [task.id, task.state, task.conflict, task.failure_observation])]);
+  }
   if (["hold-release", "resume-release", "cancel-release"].includes(command.kind)) {
     return JSON.stringify(run.releases?.find((release) => release.id === command.task));
   }
@@ -317,26 +332,38 @@ function App() {
   const selection = route.page === "run" ? route.run : route.page === "new" ? "" : route.page;
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("pantheon-sidebar") === "icons");
   const [agentChoice, setAgentChoice] = useState(null);
-  const [report, setReport] = useState(null);
+  const [availability, setAvailability] = useState(null);
+  const report = availability && { ...availability, setup };
   const [checking, setChecking] = useState(true);
   const [checkError, setCheckError] = useState("");
   const agentRequest = useRef(null);
+  const modelWrites = useRef(new Set());
+  const [savingModels, setSavingModels] = useState([]);
+  function updateSetup(change) {
+    // Status checks read settings before probing the agents. Keep intervening saves.
+    agentRequest.current?.changes.push(change);
+    setSetup(change);
+  }
   async function refreshAgents() {
-    agentRequest.current?.abort();
+    agentRequest.current?.controller.abort();
     const controller = new AbortController();
-    agentRequest.current = controller;
+    const request = { controller, changes: [] };
+    agentRequest.current = request;
     setChecking(true);
     setCheckError("");
     try {
-      const next = await checkAgents(controller.signal);
+      const { setup: config, ...next } = await checkAgents(controller.signal);
       if (!controller.signal.aborted) {
-        setReport(next);
-        setSetup(next.setup);
+        setSetup(request.changes.reduce((current, change) => change(current), config));
+        setAvailability(next);
       }
     } catch (problem) {
       if (!controller.signal.aborted) setCheckError(problem.message);
     } finally {
-      if (!controller.signal.aborted) setChecking(false);
+      if (agentRequest.current === request) {
+        agentRequest.current = null;
+        if (!controller.signal.aborted) setChecking(false);
+      }
     }
   }
   const [draftVersion, setDraftVersion] = useState(0);
@@ -355,6 +382,7 @@ function App() {
   const apply = (run) => {
     if (run.deleted) {
       deleted.current.add(run.id);
+      forgetConversation(run.id);
       setRuns(items => items.filter(item => item.id !== run.id));
       const currentRoute = new URLSearchParams(location.search);
       if (currentRoute.get("run") === run.id) changeRoute({page:"runs"}, {reset:true, replace:true});
@@ -394,7 +422,7 @@ function App() {
     }
   };
   const send = (run, body) => perform(async () => {
-    const guarded = ["dismiss-issue", "restore-issue", "answer-inbox", "approve-host-verification", "select", "keep-baseline", "combine", "new-round", "land", "hold", "unhold",
+    const guarded = ["dismiss-issue", "restore-issue", "answer", "answer-inbox", "approve-host-verification", "select", "keep-baseline", "combine", "new-round", "land", "hold", "unhold", "resume",
       "hold-release", "resume-release", "cancel-release", "update-suite"].includes(body.kind);
     const path = "/runs/" + run.id;
     const id = body.id || crypto.randomUUID();
@@ -405,10 +433,20 @@ function App() {
         apply(await api(path, { ...body, id, ...(guarded ? { expected_revision: revision } : {}) }));
         return;
       } catch (problem) {
+        // The daemon may have committed a message before the connection failed.
+        // Read its receipt first so a large attachment needn't be sent again.
+        if (["chat", "propose-milestones"].includes(body.kind) && (!problem.status || problem.status >= 500)) {
+          const latest = await api(path).catch(() => null);
+          if (latest?.conversation?.some(message => message.request_id === id)) {
+            apply(latest);
+            return;
+          }
+        }
         if (!guarded || problem.status !== 409 || attempt >= 2) throw problem;
         const latest = await api(path);
         apply(latest);
-        if (original !== decisionInputs(latest, body)) throw problem;
+        // Legacy inline questions have no durable identity to compare after a conflict.
+        if (body.kind === "answer" || original !== decisionInputs(latest, body)) throw problem;
         revision = latest.revision;
       }
     }
@@ -447,7 +485,7 @@ function App() {
     }).catch((problem) => {
       if (!controller.signal.aborted) setConnectionError(problem);
     });
-    return () => { controller.abort(); agentRequest.current?.abort(); clearTimeout(timer); };
+    return () => { controller.abort(); agentRequest.current?.controller.abort(); clearTimeout(timer); };
   }, [startup]);
 
   useEffect(() => {
@@ -476,27 +514,46 @@ function App() {
   const followup = route.page === "new" && route.from ? runs.find(run =>
     run.id === route.from && run.landed_implementation_ids?.includes(route.implementation)) : null;
   const verifyImplementation = (run, candidate) => perform(async () => {
+    const stillHere = captureRoute();
     const next = await api("/runs/" + run.id + "/implementations/" + candidate.id + "/verify", {});
     apply(next);
-    navigate(next.id);
+    if (stillHere()) navigate(next.id);
   }, "Starting correctness checks…");
-  const useAgent = (name, config) => {
-    setSetup(config);
+  const useAgent = (name) => {
     setAgentChoice({ name });
     navigate("");
   };
-  const onCreate = (run) => {
+  const onCreate = (run, openRun) => {
     apply(run);
-    setSetup((config) => ({ ...config, coordinator: run.input.coordinator_profile || run.input.coordinator, workers: run.input.worker_pool?.map(slot => slot.profile) || run.input.workers }));
+    const coordinator = run.input.coordinator_profile || run.input.coordinator;
+    const workers = [...new Set(run.input.worker_pool?.map(slot => slot.profile) || run.input.workers)];
+    updateSetup(config => ({ ...config, coordinator, workers }));
     setAgentChoice(null);
-    setDraftVersion((value) => value + 1);
-    navigate(run.id);
+    if (openRun || new URLSearchParams(location.search).get("page") !== "new") setDraftVersion((value) => value + 1);
+    if (openRun) navigate(run.id);
   };
   const updateModel = async (input) => {
-    const config = await saveModel(input);
-    setSetup(config);
-    setReport((current) => current && ({ ...current, setup: config }));
-    return config;
+    const { profile, ...fields } = input;
+    const active = modelWrites.current;
+    if (active.has(profile)) throw new Error("Wait for this model’s settings to finish saving.");
+    active.add(profile);
+    setSavingModels([...active]);
+    try {
+      const config = await saveModel(input);
+      const saved = config.profiles[profile];
+      const settings = Object.fromEntries(Object.keys(fields).map(key => [key, saved[key]]));
+      updateSetup(current => ({
+        ...current,
+        profiles: {
+          ...current.profiles,
+          [profile]: { ...(current.profiles[profile] || saved), ...settings, detected: saved.detected },
+        },
+      }));
+      return config;
+    } finally {
+      active.delete(profile);
+      setSavingModels([...active]);
+    }
   };
   const busy = !!pending;
   const settingsRun = runs.find(run => run.id === settingsId);
@@ -506,6 +563,7 @@ function App() {
     {!setup && !connectionError && <Loading top>Connecting to Pantheon Local…</Loading>}
     {setup && connectionError && connectionError.status !== 401 && <Loading top>Reconnecting to Pantheon Local…</Loading>}
     {setup && checking && <Loading top>Checking local agents…</Loading>}
+    {savingModels.length > 0 && <Loading top>Saving model settings…</Loading>}
     {loadingRun && <Loading top>{loadingRun}</Loading>}
     {pending && <Loading top>{pending}</Loading>}
     <a className="skip-link" href="#main-content" onClick={(event) => { event.preventDefault(); main.current.focus(); }}>Skip to content</a>
@@ -567,7 +625,7 @@ function App() {
       {setup && route.page === "run" && !current && <section><h1>This run is no longer available</h1><Button onClick={()=>navigate(runs.length ? "runs" : "")}>Back to runs</Button></section>}
       {current ? <RunView runs={runs} implementations={implementations} route={route} key={current.id} run={current} verifyImplementation={verifyImplementation} connected={!connectionError} settings={settingsButton(current)} openRun={navigate} projectIssues={projectIssues} openInbox={() => changeRoute({page:"inbox", project:current.project || current.id}, {reset:true})} {...{ send, perform, busy }} /> :
         selection === "inbox" ? <Inbox runs={runs} act={send} open={navigate} busy={busy} /> :
-        selection === "setup" ? <AgentSetup api={api} {...{ report, checking }} error={checkError} refresh={refreshAgents} saveModel={updateModel} onContinue={useAgent} /> :
+        selection === "setup" ? <AgentSetup api={api} {...{ report, checking, savingModels }} error={checkError} refresh={refreshAgents} saveModel={updateModel} onContinue={useAgent} /> :
         null}
     </main>
     {current && <RunFooter run={current}/>}

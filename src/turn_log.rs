@@ -1,5 +1,6 @@
 //! Reverse pages of append-only turn output. Cursors are exclusive byte offsets.
 use anyhow::Result;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::{
     fs::{File, OpenOptions},
@@ -95,7 +96,7 @@ pub fn observe_output<T>(dir: &Path, run: impl FnOnce() -> T) -> T {
                         let mut record = [0; 16];
                         record[..8].copy_from_slice(&meta.len().to_le_bytes());
                         record[8..]
-                            .copy_from_slice(&chrono::Utc::now().timestamp_millis().to_le_bytes());
+                            .copy_from_slice(&Timestamp::now().as_millisecond().to_le_bytes());
                         if f.write_all(&record).is_err() {
                             return;
                         }
@@ -147,11 +148,7 @@ fn timestamp(e: &Value) -> Option<i64> {
         [&e["timestamp"], &e["raw"]["timestamp"]]
             .into_iter()
             .filter_map(Value::as_str)
-            .find_map(|v| {
-                chrono::DateTime::parse_from_rfc3339(v)
-                    .ok()
-                    .map(|t| t.timestamp_millis())
-            })
+            .find_map(|v| v.parse::<Timestamp>().ok().map(Timestamp::as_millisecond))
     })
 }
 struct Message {
@@ -403,10 +400,18 @@ mod tests {
     }
 
     #[test]
+    fn legacy_logs_use_the_native_offset_and_truncate_fractional_milliseconds() {
+        let mut event = json!({"timestamp":"invalid","raw":{"timestamp":"2025-12-31T19:00:00.456789123-05:00"}});
+        assert_eq!(timestamp(&event), Some(1_767_225_600_456));
+        event["logged_at"] = json!(1_767_225_600_500_i64);
+        assert_eq!(timestamp(&event), Some(1_767_225_600_500));
+    }
+
+    #[test]
     fn records_observation_times_for_external_output() -> Result<()> {
         let dir = tempdir()?;
         assert_eq!(page(dir.path(), None, None, true)?["entries"], json!([]));
-        let start = chrono::Utc::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         observe_output(dir.path(), || {
             fs::write(
                 dir.path().join("events.log"),
