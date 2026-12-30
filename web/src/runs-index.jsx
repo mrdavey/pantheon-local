@@ -6,9 +6,10 @@ import { NativeSelect, NativeSelectOption } from "./components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./components/ui/table";
 import { RunFamily } from "./run-family";
 import { FilterChips } from "./filter-chips";
-import { runProjectPath, runTitle } from "./run-summary";
+import { runProjectPath, runTitle, shortRunTitle } from "./run-summary";
 import { runStatus, Status, statusLabel } from "./status";
 import { changeRoute, destination } from "./navigation";
+import { CompactSort } from "./compact-sort";
 import "./runs-index.css";
 
 const headings = {
@@ -47,7 +48,7 @@ export default function RunsIndex({ runs, navigate, route }) {
     counts[group]++;
     return {
       run,
-      title: runTitle(run),
+      title: runTitle(run, { truncate: false }),
       project: runProjectPath(run),
       status,
       group,
@@ -125,17 +126,7 @@ export default function RunsIndex({ runs, navigate, route }) {
         ]}
         onRemove={(key) => changeRoute({ [key]: null })}
       />
-      {rows.length > 0 && <div className="compact-sort">
-        <span>Sort by</span>
-        <NativeSelect aria-label="Sort runs by" value={column} onChange={event => sortBy(event.target.value)}>
-          {Object.entries(headings).map(([key, label]) =>
-            <NativeSelectOption key={key} value={key}>{label}</NativeSelectOption>)}
-        </NativeSelect>
-        <Button variant="ghost" aria-label={descending ? "Sort ascending" : "Sort descending"}
-          onClick={() => sortBy(column)}>
-          {descending ? <ArrowDown/> : <ArrowUp/>}
-        </Button>
-      </div>}
+      {rows.length > 0 && <CompactSort label="Sort runs by" {...{headings, column, descending, sortBy}} />}
       {rows.length > 0 && (
         <Table aria-label="All runs">
           <TableHeader>
@@ -173,6 +164,7 @@ export default function RunsIndex({ runs, navigate, route }) {
               >
                 <TableCell>
                   <a
+                    title={row.title}
                     href={"?" + new URLSearchParams(destination(row.run.id))}
                     onClick={(e) => {
                       if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
@@ -181,7 +173,7 @@ export default function RunsIndex({ runs, navigate, route }) {
                       }
                     }}
                   >
-                    {row.title}
+                    {search ? row.title : shortRunTitle(row.title)}
                   </a>
                   <small className="run-context">
                     <span title={row.project}><Folder aria-hidden="true"/>{row.project.split("/").filter(Boolean).at(-1) || row.project}</span>

@@ -41,6 +41,7 @@
 .review-ready a:hover { background:var(--action-hover); }
 .run-decision .answer { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.65rem 1rem; align-items:end; border-color:color-mix(in srgb,var(--amber) 32%,var(--line)); }
 .run-decision .answer .markdown { grid-column:1/-1; }
+.run-decision .answer .error { grid-column:1/-1; color:var(--red); }
 .run-decision .question-choices { grid-column:1/-1; margin:0; }
 .run-decision .answer p { color:var(--ink); font-weight:570; margin:0; }
 .run-decision .answer textarea,.run-decision .answer button { margin:0; }
@@ -63,7 +64,7 @@
 .dashboard-progress strong { font-size: 1.6rem; font-weight: 650; letter-spacing: -.04em; color: var(--ink); }
 .dashboard-card [data-slot="progress"] { height: .35rem; background: var(--line); }
 .dashboard-card [data-slot="progress-indicator"] { background: var(--clay); }
-.dashboard-card .dashboard-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; }
+.dashboard-card .dashboard-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 4.35rem), 1fr)); gap: .75rem; }
 .dashboard-metrics dt { font-size: .75rem; }
 .dashboard-metrics dd { margin-top: .25rem; color: var(--ink); font-size: 1.2rem; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -.03em; overflow-wrap: anywhere; }
 .dashboard-card h2 a, .dashboard-entries a { display: flex; align-items: center; gap: .6rem; width: 100%; color: inherit; text-decoration: none; border-radius: .25rem; }

@@ -14,10 +14,11 @@ import { LayoutDashboard, PackageCheck, ListTree, Activity, ChartNoAxesCombined,
 import { captureRoute, changeRoute, useRoute, destination, runDestination } from "./navigation";
 import { RunFamily } from "./run-family";
 import { RunDashboard } from "./run-dashboard";
+import RunsIndex from "./runs-index";
 import { ActivityLog } from "./activity-log";
 import { Metrics } from "./metrics";
 import { ImplementationFiles } from "./implementation-files";
-import { implementationLabel } from "./implementation.jsx";
+import { DeliveryAction, implementationLabel } from "./implementation.jsx";
 import { Dialog } from "./dialog.jsx";
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RunSettings } from "./run-settings.jsx";
@@ -26,18 +27,17 @@ import "./style.css";
 import "./work.css";
 import { DiffExplorer, TurnOutput } from "./evidence.jsx";
 import { Markdown } from "./markdown.jsx";
-import { runTitle, runProjectPath, runInitials, shortSummary, activeInboxItem, inboxItems } from "./run-summary.js";
+import { runTitle, runProjectPath, runInitials, shortSummary, activeInboxItem, inboxItems, canPauseRelease } from "./run-summary.js";
 import { AgentSetup } from "./setup.jsx";
 import { Brief } from "./brief.jsx";
 import { Experiment, Inbox, QuestionChoices, ReleaseList } from "./experiments.jsx";
-import { Conversation, forgetConversation } from "./conversation.jsx";
+import { Conversation, forgetConversation, messageLimitError } from "./conversation.jsx";
 import { branchName } from "./review.jsx";
 
 import "./workspace.css";
 import "./workbench-shell.css";
 
 const RunAgents = lazy(() => import("./run-agents"));
-const RunsIndex = lazy(() => import("./runs-index"));
 const Milestones = lazy(() => import("./milestones"));
 const AgentMessages = lazy(() => import("./agent-messages"));
 
@@ -76,13 +76,23 @@ async function api(path, body, signal) {
   return response.json();
 }
 
-function Question({ text, choices, onAnswer, busy, submitLabel = "Send answer" }) {
+function Question({ text, choices, onAnswer, busy, submitLabel = "Send answer", inbox = false }) {
   const [answer, setAnswer] = useState("");
-  return <form className="answer" onSubmit={(event) => { event.preventDefault(); if (!busy && answer.trim()) onAnswer(answer); }}>
+  const [error, setError] = useState("");
+  const errorId = React.useId();
+  const problem = inbox && messageLimitError(answer);
+  const ready = !busy && !problem && answer.trim();
+  const edit = value => { setAnswer(value); setError(""); };
+  return <form className="answer" onSubmit={(event) => {
+    event.preventDefault();
+    if (ready) { setError(""); onAnswer(answer, setError); }
+  }}>
     <Markdown>{text}</Markdown>
-    <QuestionChoices choices={choices} onChoose={setAnswer} />
-    <Textarea aria-label={text} required rows={2} value={answer} onChange={(event) => setAnswer(event.target.value)} />
-    <Button variant="default" className="primary" type="submit" disabled={busy || !answer.trim()}>{submitLabel}</Button>
+    <QuestionChoices choices={choices} onChoose={edit} />
+    <Textarea aria-label={text} required rows={2} value={answer} onChange={(event) => edit(event.target.value)}
+      aria-invalid={!!problem} aria-describedby={problem || error ? errorId : undefined}/>
+    <Button variant="default" className="primary" type="submit" disabled={!ready}>{submitLabel}</Button>
+    {(problem || error) && <p id={errorId} className="notice error" role="alert">{problem || error}</p>}
   </form>;
 }
 
@@ -139,16 +149,16 @@ function Candidate({ route, run, candidate, act, busy, name, landed, explain, op
       {needsSelection && <p>Select this implementation in Experiment after reviewing the criteria.</p>}
       {blocked && <p>Answer the open questions in Needs you before merging.</p>}
       <div className="actions">
-        <Button variant="default" className="primary" disabled={busy || blocked || needsSelection || !!run.combination || (!run.repo.Target && !target.trim())}
-          onClick={() => act({ kind: "land", candidate: candidate.id, text: target })}>
+        <DeliveryAction {...{run, candidate, act}} disabled={busy || blocked || needsSelection || !!run.combination || (!run.repo.Target && !target.trim())}
+          command={{ kind: "land", candidate: candidate.id, text: target }}>
           {run.repo.Target ? `Land on ${branchName(run.repo.Target)}` : "Land locally"}
-        </Button>
+        </DeliveryAction>
         <Button variant="outline" disabled={busy || !!run.combination} onClick={() => show("revision")}>Request change</Button>
       </div>
       {panel === "revision" && <Dialog title="Request a change" onClose={() => show(null)}>
-        <Question text="What should the team change before you merge?" submitLabel="Request revision" busy={busy} onAnswer={async (text) => {
+        <Question text="What should the team change before you merge?" submitLabel="Request revision" busy={busy} onAnswer={async (text, onError) => {
           const stillHere = captureRoute();
-          if (await act({ kind: "change", candidate: candidate.id, text }) && stillHere()) show(null);
+          if (await act({ kind: "change", candidate: candidate.id, text }, onError) && stillHere()) show(null);
         }} /></Dialog>}
     </>}
     {landed && <div className="actions">
@@ -159,7 +169,7 @@ function Candidate({ route, run, candidate, act, busy, name, landed, explain, op
       {candidate.commit && <Button variant="outline" disabled={busy} onClick={() => show("diff")}>View diff</Button>}
       {evalTurn && <Button variant="outline" disabled={busy} onClick={() => show("checks")}>View checks</Button>}
       {finalTask && <Button variant="outline" onClick={() => openMilestone(finalTask.id)}>View final milestone</Button>}
-      <Button onClick={() => show("files")}>View details</Button>
+      <Button variant="outline" onClick={() => show("files")}>View details</Button>
     </div>
     {panel === "files" && <ImplementationFiles {...{api,run,candidate,explain}} path={route.file} onClose={() => show(null)} />}
     {evidence && <Dialog title={evidence.kind === "diff" ? "File changes" : "Acceptance checks"} className="evidence-dialog" onClose={() => show(null)}>
@@ -183,6 +193,41 @@ const basicViews = allViews.filter(([id]) => id !== "implementations");
 const agentViews = [["agents", "Roster", Users], ["messages", "Agent messages", MessagesSquare], ["activity", "Activity Log", Activity]];
 const visibleTabs = (implementations) => implementations.length ? allViews : basicViews;
 
+// The recent runs and run views both scroll horizontally on small screens.
+// Reveal the selection without scrolling the surrounding page.
+function useNavigationStrip(selection, contents) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const strip = ref.current;
+    if (!strip) return;
+    const selected = strip.querySelector('[aria-pressed="true"],[aria-current="page"]');
+    const edges = () => {
+      strip.toggleAttribute("data-more-left", strip.scrollLeft > 1);
+      strip.toggleAttribute("data-more-right", strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1);
+    };
+    const reveal = () => {
+      if (selected) {
+        const item = selected.getBoundingClientRect();
+        const frame = strip.getBoundingClientRect();
+        if (item.left < frame.left || item.right > frame.right) {
+          strip.scrollLeft += item.left - frame.left - (frame.width - item.width) / 2;
+        }
+      }
+      edges();
+    };
+    const resize = new ResizeObserver(reveal);
+    resize.observe(strip);
+    if (selected) resize.observe(selected);
+    strip.addEventListener("scroll", edges);
+    reveal();
+    return () => {
+      resize.disconnect();
+      strip.removeEventListener("scroll", edges);
+    };
+  }, [selection, contents]);
+  return ref;
+}
+
 function RunView({ runs, implementations, projectIssues, run, send, perform, busy, openRun, openInbox, settings, route, verifyImplementation, connected }) {
   const tabs = {dashboard:"dashboard",milestones:"work",agents:"agents",chat:"chat",messages:"messages",activity:"activity",metrics:"metrics",experiment:"experiment"};
   if (implementations.length) tabs.implementations = "implementations";
@@ -192,7 +237,14 @@ function RunView({ runs, implementations, projectIssues, run, send, perform, bus
   const agentsView = ["agents", "messages", "activity"].includes(route.tab);
   const view = route.tab === "agents" && ["messages", "activity"].includes(route.section)
     ? route.section : Object.hasOwn(tabs, route.tab) ? tabs[route.tab] : "dashboard";
-  const setTab = (next, extra = {}, options) => changeRoute(runDestination(run.id, next === "work" ? "milestones" : next, extra), {reset:true, ...options});
+  const milestoneOrder = useRef({});
+  useLayoutEffect(() => {
+    if (view === "work") milestoneOrder.current = {taskSort:route.taskSort, taskOrder:route.taskOrder};
+  }, [view, route.taskSort, route.taskOrder]);
+  const setTab = (next, extra = {}, options) => {
+    const tab = next === "work" ? "milestones" : next;
+    changeRoute(runDestination(run.id, tab, tab === "milestones" ? {...milestoneOrder.current, ...extra} : extra), {reset:true, ...options});
+  };
   // Defer the table and its legacy receipt requests until the first visit.
   // Keep it mounted thereafter so tab changes preserve sorting and drafts.
   const [workOpened, setWorkOpened] = useState(view === "work");
@@ -213,26 +265,10 @@ function RunView({ runs, implementations, projectIssues, run, send, perform, bus
   const explain = (kind, id) => {
     setChatRequest({kind, id, key: crypto.randomUUID()});
   };
-  const act = (body) => send(run, body);
+  const act = (body, onError) => send(run, body, onError);
   const landed = run.state === "landed" && run.detail;
   useEffect(() => { if (view === "experiment") setExperimentOpened(true); }, [view]);
-  const nav = useRef(null);
-  useLayoutEffect(() => {
-    const strip = nav.current;
-    const selected = strip.querySelector('[aria-pressed="true"]');
-    if (!selected) return;
-    const reveal = () => {
-      const item = selected.getBoundingClientRect();
-      const frame = strip.getBoundingClientRect();
-      if (item.left < frame.left || item.right > frame.right) {
-        strip.scrollLeft += item.left - frame.left - (frame.width - item.width) / 2;
-      }
-    };
-    const resize = new ResizeObserver(reveal);
-    resize.observe(strip);
-    reveal();
-    return () => resize.disconnect();
-  }, [view, implementations.length]);
+  const nav = useNavigationStrip(view, implementations.length);
 
   const projectPath = runProjectPath(run);
   // Coordinator revisions replace the inbox item but can leave run.question unchanged.
@@ -274,12 +310,13 @@ function RunView({ runs, implementations, projectIssues, run, send, perform, bus
     <div className="run-decision" hidden={view !== "work" && view !== "dashboard"}>
     {view === "work" && run.detail && !landed && <div className="notice" role="status"><Markdown>{run.detail}</Markdown></div>}
     {questionText && <Question key={planQuestion ? `${planQuestion.id}:${planQuestion.revision}` : questionText}
-      text={questionText} choices={planQuestion?.choices} busy={busy} onAnswer={text => act(planQuestion
+      text={questionText} choices={planQuestion?.choices} inbox={!!planQuestion} busy={busy} onAnswer={text => act(planQuestion
         ? { kind: "answer-inbox", task: planQuestion.id, text }
         : { kind: "answer", text })} />}
 
     </div>
     {view === "implementations" && <section aria-label="Successful implementations">
+      <h2 className="visually-hidden">Successful implementations</h2>
       {implementations.map(candidate => <Candidate key={candidate.id} name={implementationLabel(candidate)} landed={run.landed_implementation_ids?.includes(candidate.id)}
         {...{route,candidate,run,act,busy,explain,openMilestone,verifyImplementation}} />)}
     </section>}
@@ -315,12 +352,18 @@ function decisionInputs(run, command) {
       tasks.map(task => [task.id, task.state, task.conflict, task.failure_observation])]);
   }
   if (["hold-release", "resume-release", "cancel-release"].includes(command.kind)) {
-    return JSON.stringify(run.releases?.find((release) => release.id === command.task));
+    const release = run.releases?.find(item => item.id === command.task);
+    // A build may finish while the hold is in flight. Only a hold can follow
+    // that progress, and only before promotion of the same commit and target.
+    if (command.kind === "hold-release" && canPauseRelease(release) && !release.held) {
+      return JSON.stringify([release.id, release.commit, release.destination]);
+    }
+    return JSON.stringify(release);
   }
   const candidates = (run.candidates || []).filter((c) =>
     c.id === command.candidate || command.donors?.includes(c.id));
   return JSON.stringify([run.state, run.generation, run.round, run.policy, run.repo.Target, run.landing,
-    run.held, run.combination, run.selection, candidates,
+    run.input.delivery, run.input.destination, run.held, run.combination, run.selection, candidates,
     (run.inbox || []).filter((q) => q.state === "open" && q.blocking),
     command.kind === "update-suite" ? run.suite_proposal : null]);
 }
@@ -366,7 +409,6 @@ function App() {
       }
     }
   }
-  const [draftVersion, setDraftVersion] = useState(0);
   const [startup, setStartup] = useState(0);
   const [connectionError, setConnectionError] = useState(null);
   const [error, setError] = useState("");
@@ -374,6 +416,8 @@ function App() {
   const working = useRef(false);
   const cursor = useRef(0);
   const main = useRef(null);
+  const recent = runs.slice(0, 8);
+  const recentNav = useNavigationStrip(selection, recent.map(run => run.id).join(","));
   const focusPage = useRef(false);
   const settingsId = route.settings;
   const [dismissedUpdate, setDismissedUpdate] = useState(() => sessionStorage.getItem("local-swarm-dismissed-update") || "");
@@ -385,7 +429,10 @@ function App() {
       forgetConversation(run.id);
       setRuns(items => items.filter(item => item.id !== run.id));
       const currentRoute = new URLSearchParams(location.search);
-      if (currentRoute.get("run") === run.id) changeRoute({page:"runs"}, {reset:true, replace:true});
+      if (currentRoute.get("run") === run.id) {
+        focusPage.current = true;
+        changeRoute({page:"runs"}, {reset:true, replace:true});
+      }
       else if (currentRoute.get("settings") === run.id) changeRoute({settings:null, brief:null}, {replace:true});
       return;
     }
@@ -393,7 +440,7 @@ function App() {
     setRuns((current) => current.some((item) => item.id === run.id) ? current.map((item) => item.id === run.id && (item.revision || 0) <= (run.revision || 0) ? run : item) : [run, ...current]);
   };
   const navigate = (next, tab) => {
-    if (next === selection && !tab) return;
+    if (next === selection && !tab && !(next === "" && route.from)) return;
     focusPage.current = true;
     setError("");
     const target = destination(next);
@@ -401,27 +448,30 @@ function App() {
   };
   useEffect(() => {
     if (!focusPage.current) return;
-    focusPage.current = false;
     const title = [...main.current.querySelectorAll("h1")].find((heading) => !heading.closest("[hidden]"));
+    if (selection === "runs" && !runs.length) return;
+    focusPage.current = false;
     title?.focus();
-  }, [selection, route.tab, route.section]);
-  const perform = async (fn, message = "Saving…") => {
+  }, [selection, route.tab, route.section, route.from]);
+  const perform = async (fn, message = "Saving…", onError) => {
     if (working.current) return false;
     working.current = true;
+    const stillHere = captureRoute();
     setError("");
     setPending(message);
     try {
       await fn();
       return true;
     } catch (problem) {
-      setError(problem.message);
+      if (onError && stillHere()) onError(problem.message);
+      else setError(problem.message);
       return false;
     } finally {
       working.current = false;
       setPending("");
     }
   };
-  const send = (run, body) => perform(async () => {
+  const send = (run, body, onError) => perform(async () => {
     const guarded = ["dismiss-issue", "restore-issue", "answer", "answer-inbox", "approve-host-verification", "select", "keep-baseline", "combine", "new-round", "land", "hold", "unhold", "resume",
       "hold-release", "resume-release", "cancel-release", "update-suite"].includes(body.kind);
     const path = "/runs/" + run.id;
@@ -454,7 +504,7 @@ function App() {
     land: "Landing candidate…",
     "propose-milestones": preparingMilestones,
     chat: waitingForCoordinator,
-  })[body.kind] || "Saving…");
+  })[body.kind] || "Saving…", onError);
   useEffect(() => {
     const controller = new AbortController();
     let timer;
@@ -502,7 +552,7 @@ function App() {
   }, [current, route.page]);
   const openPage = (next, tab) => {
     if (next === selection && !tab && current) tab = "dashboard";
-    if (next === selection && (!tab || (route.tab === tab && !route.section))) {
+    if (next === selection && !(next === "" && route.from) && (!tab || (route.tab === tab && !route.section))) {
       main.current?.querySelector("h1:not([hidden] *)")?.focus();
       return;
     }
@@ -528,8 +578,7 @@ function App() {
     const coordinator = run.input.coordinator_profile || run.input.coordinator;
     const workers = [...new Set(run.input.worker_pool?.map(slot => slot.profile) || run.input.workers)];
     updateSetup(config => ({ ...config, coordinator, workers }));
-    setAgentChoice(null);
-    if (openRun || new URLSearchParams(location.search).get("page") !== "new") setDraftVersion((value) => value + 1);
+    setAgentChoice(current => current === agentChoice ? null : current);
     if (openRun) navigate(run.id);
   };
   const updateModel = async (input) => {
@@ -584,7 +633,7 @@ function App() {
           </nav>
           {runs.length > 0 && <div className="run-history">
             <div className="nav-heading">Recent runs</div>
-            <nav className="run-nav" aria-label="Runs"><TooltipProvider delayDuration={200}>{runs.slice(0,8).map((run) => {
+            <nav ref={recentNav} className="run-nav" aria-label="Runs"><TooltipProvider delayDuration={200}>{recent.map((run) => {
               const title = runTitle(run, { truncate: !collapsed });
               const shortcut = <Button variant="outline" title={collapsed ? undefined : title + " · " + statusLabel(runStatus(run))} {...navProps(run.id)}>
                 <span className="recent-initials" aria-hidden="true">{runInitials(title)}</span>
@@ -618,10 +667,10 @@ function App() {
       </div>}
       {setup && selection === "" && route.from && !followup && <section><h1>This implementation is no longer available</h1>
         <Button onClick={() => navigate("runs")}>Back to runs</Button></section>}
-      {setup && !(selection === "" && route.from && !followup) && <div hidden={selection !== ""}>
-        <Brief key={followup ? followup.id + "/" + route.implementation : draftVersion} followup={followup} implementation={route.implementation} setup={setup} {...{ api, report, checking, checkError }} cwd={sessionStorage.getItem(cwdKey) || setup.cwd || ""} agentChoice={agentChoice} onSetup={() => navigate("setup")} {...{ onCreate, perform, busy }} />
+      {setup && <div hidden={selection !== "" || !!route.from && !followup}>
+        <Brief followup={followup} implementation={route.implementation} setup={setup} {...{ api, report, checking, checkError }} cwd={sessionStorage.getItem(cwdKey) || setup.cwd || ""} agentChoice={agentChoice} onSetup={() => navigate("setup")} {...{ onCreate, perform, busy }} />
       </div>}
-      {selection === "runs" && setup && <Suspense fallback={<Loading>Loading runs…</Loading>}><RunsIndex {...{runs,navigate,route}}/></Suspense>}
+      {selection === "runs" && setup && <RunsIndex {...{runs,navigate,route}}/>}
       {setup && route.page === "run" && !current && <section><h1>This run is no longer available</h1><Button onClick={()=>navigate(runs.length ? "runs" : "")}>Back to runs</Button></section>}
       {current ? <RunView runs={runs} implementations={implementations} route={route} key={current.id} run={current} verifyImplementation={verifyImplementation} connected={!connectionError} settings={settingsButton(current)} openRun={navigate} projectIssues={projectIssues} openInbox={() => changeRoute({page:"inbox", project:current.project || current.id}, {reset:true})} {...{ send, perform, busy }} /> :
         selection === "inbox" ? <Inbox runs={runs} act={send} open={navigate} busy={busy} /> :
@@ -636,7 +685,6 @@ function App() {
       remove={() => perform(async () => {
         const result = await api("/runs/" + settingsRun.id + "/delete", {expected_revision: settingsRun.revision});
         apply(result);
-        if (selection === settingsRun.id) requestAnimationFrame(() => main.current?.querySelector("h1")?.focus());
       }, "Deleting run…")} />}
   </div>;
 }

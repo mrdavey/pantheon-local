@@ -81,6 +81,8 @@
   flex-wrap: wrap;
 }
 .composer-tools button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   gap: .45rem;
   min-height: 2.6rem;
   padding: .5rem .7rem;
@@ -177,6 +179,9 @@
 }
 @container (width < 21rem) {
   .composer-tools .start-run { width: 100%; }
+}
+@container (width < 17rem) {
+  .brief-heading::after { display: none; }
 }
 
 .workbench-dialog .roles { grid-template-columns: 1fr; gap: 1.2rem; }

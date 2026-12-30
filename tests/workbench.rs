@@ -233,6 +233,19 @@ fn color_and_keyboard(h: &Harness) -> Result<()> {
     }
     h.goto()?;
     h.b.role("heading", "Agent setup").visible()?;
+    ensure!(
+        h.b.eval(
+            r#"
+        const page = getComputedStyle(document.documentElement);
+        const header = getComputedStyle(document.querySelector('.workbench-header'));
+        const brand = getComputedStyle(document.querySelector('.brand'));
+        return page.colorScheme === 'light' && header.backgroundColor === page.backgroundColor &&
+            brand.color === page.color && brand.color !== header.backgroundColor;
+    "#,
+            vec![]
+        )? == true,
+        "reloading mixed the header and page color schemes"
+    );
     h.b.key("\u{e004}")?;
     h.b.role("link", "Skip to content").focused()
 }
@@ -416,6 +429,30 @@ fn run_form(h: &Harness) -> Result<()> {
     h.b.label("Project folder").fill("/tmp/another-project")?;
     h.click("Advanced settings")?;
     h.button("Choose files…").visible()?;
+    let tokens = h.b.label("Token target");
+    tokens.fill("-1")?;
+    h.button("Done").enabled(false)?;
+    tokens.fill("1.5")?;
+    h.b.key("\u{e00c}")?;
+    h.b.label("Run brief").fill("Check the new project")?;
+    h.button("Start run").enabled(false)?;
+    h.click("Advanced settings")?;
+    tokens.value("1.5")?;
+    tokens.fill("5000")?;
+    h.click("Done")?;
+    h.button("Start run").enabled(true)?;
+    h.b.eval(
+        r#"const dt = new DataTransfer();
+        for (let i = 0; i < 17; i++) dt.items.add(new File(["note"], i + ".txt"));
+        document.querySelector('.goal-composer').dispatchEvent(new DragEvent('drop', {dataTransfer:dt, bubbles:true, cancelable:true}));"#,
+        vec![],
+    )?;
+    h.button("Start run").enabled(false)?;
+    h.b.label("Project folder").focus()?;
+    h.b.key("\u{e007}")?;
+    h.click("Dismiss file error")?;
+    h.button("Start run").enabled(true)?;
+    ensure!(common::rows(&h.svc.get("/runs")?).is_empty());
     h.no_overflow()
 }
 
@@ -530,6 +567,7 @@ fn export(h: &Harness) -> Result<()> {
     suggestion.fill("")?;
     h.button("Use suggestion").enabled(false)?;
     suggestion.fill(advice.as_str().unwrap())?;
+    h.button("Start run").enabled(false)?;
     b.label("Run brief").focus()?;
     b.shortcut("\u{e007}")?;
     h.button("Use suggestion").enabled(true)?;
@@ -722,7 +760,50 @@ fn export(h: &Harness) -> Result<()> {
     b.label("Target branch").value("main")?;
     h.no_overflow()?;
     b.label("Run brief").fill("Expand the export")?;
+    h.click("Team")?;
+    h.click("Remove worker 3")?;
+    h.click("Done")?;
+    h.click("Advanced settings")?;
+    b.label("Delivery").select("review")?;
+    h.click("Done")?;
+    b.eval(
+        r#"const dt = new DataTransfer();
+        dt.items.add(new File(["More columns"], "columns.md"));
+        const input = document.querySelector('input[aria-label="Brief attachments"]');
+        input.files = dt.files; input.dispatchEvent(new Event('change', {bubbles:true}));"#,
+        vec![],
+    )?;
+    h.click("Agent setup")?;
+    h.click("New run")?;
+    b.label("Run brief").value("")?;
+    h.button("Remove columns.md").absent()?;
+    b.label("Project folder").fill(p)?;
+    b.label("Run brief").fill("A separate project")?;
+    b.eval("history.go(-2)", vec![])?;
+    b.label("Run brief").value("Expand the export")?;
+    h.button("Remove columns.md").visible()?;
+    // Jump to New run from a follow-up must switch drafts and drop its target.
+    b.shortcut("k")?;
+    b.label("Find a run or view").fill("New run")?;
+    b.key("\u{e007}")?;
+    b.label("Run brief").value("A separate project")?;
+    b.label("Target branch").absent()?;
+    b.eval("history.back()", vec![])?;
+    b.label("Run brief").value("Expand the export")?;
+    h.button("Remove columns.md").visible()?;
+    // Finish a slow submission after moving to the other draft.
+    delay_browser_request(b, "POST", "/runs", true)?;
     h.click("Start run")?;
+    wait_for_delayed_request(b)?;
+    b.eval("history.forward()", vec![])?;
+    b.label("Run brief").value("A separate project")?;
+    release_browser_request(b)?;
+    h.button("Start run").enabled(true)?;
+    b.label("Run brief").value("A separate project")?;
+    b.eval("history.back()", vec![])?;
+    b.label("Target branch").value("main")?;
+    b.label("Run brief").value("")?;
+    h.button("Remove columns.md").absent()?;
     let next = until("feature follow-up", || {
         Ok(h.svc
             .get("/runs")?
@@ -734,6 +815,11 @@ fn export(h: &Harness) -> Result<()> {
     })?;
     ensure!(next["repo"]["Head"] == landed_head && next["repo"]["Target"] == "refs/heads/main");
     ensure!(next["input"]["followup_of"]["run"] == run[0]["id"]);
+    ensure!(next["input"]["delivery"] == "review");
+    ensure!(common::rows(&next["input"]["workers"]).len() == 2);
+    ensure!(next["input"]["attachments"][0]["name"] == "columns.md");
+    ensure!(common::rows(&h.svc.get("/runs")?).len() == 2);
+    b.xpath("(//nav[@aria-label='Runs']//button)[1]").click()?;
     b.xpath("//div[@class='run-family']//a[.='Quote export']")
         .visible()?;
     // Exercise a real fix on desktop and a no-edit verification on mobile.
@@ -857,8 +943,16 @@ fn compare(h: &Harness) -> Result<()> {
     b.role("combobox", "Show").select("Regressions")?;
     b.text("No regressions in the loaded results.").visible()?;
     h.click("Give feedback")?;
-    b.label("Feedback for the coordinator")
-        .fill("Exact title lookup should survive.")?;
+    let feedback = b.label("Feedback for the coordinator");
+    feedback.focus()?;
+    b.cdp("Input.insertText", json!({"text":"é".repeat(3001)}))?;
+    h.button("Send feedback").enabled(false)?;
+    feedback.fill("Exact title lookup should survive.")?;
+    h.proxy.inject(Once::CommandFailure("feedback"));
+    h.click("Send feedback")?;
+    b.role("dialog", "Give feedback")
+        .contains("Temporarily unavailable")?;
+    feedback.value("Exact title lookup should survive.")?;
     h.click("Send feedback")?;
     h.click("Review items")?;
     h.button("Show all projects").visible()?;
@@ -921,6 +1015,7 @@ fn compare(h: &Harness) -> Result<()> {
     outcome.contains("balanced")?;
     round.select("2")?;
     h.click("Keep current version")?;
+    h.button("Keep current version").absent()?;
     outcome.contains("Keeping the baseline")?;
     outcome.contains("Baseline")?;
     h.button("Land selected on main").absent()?;
@@ -929,11 +1024,15 @@ fn compare(h: &Harness) -> Result<()> {
         .attr("value")?;
     b.label("Selected implementation")
         .select(choice.as_str().context("candidate ID")?)?;
+    outcome.contains("Keeping the baseline")?;
+    h.click("Select implementation")?;
     outcome.contains("Selected")?;
     h.button("Land selected on main").visible()
 }
 fn blind(h: &Harness) -> Result<()> {
     let b = &h.b;
+    let adapter = h.dir.path().join("fixture-release");
+    fs::copy(example("fixture-release")?, &adapter)?;
     fs::write(
         h.dir.path().join("live.json"),
         br#"{"digest":"sha256:previous","healthy":true}"#,
@@ -941,10 +1040,16 @@ fn blind(h: &Harness) -> Result<()> {
     fs::write(
         h.svc.state.join("destinations.json"),
         serde_json::to_vec(
-            &json!({"staging":{"executable":example("fixture-release")?,"environment":["SWARM_TEST_LIVE"]}}),
+            &json!({"staging":{"executable":adapter,"environment":["SWARM_TEST_LIVE"]}}),
         )?,
     )?;
-    h.svc.post("/runs",&json!({"path":h.repo("blind")?,"prompt":"Measure approaches with blind review","coordinator":"first","workers":["writer","writer-two"],"compare":true,"delivery":"deploy","destination":"staging","recipe":{"checks":[["true"]],"preview":[example("fixture-agent")?,"serve-preview"],"rubric":"Which preview best serves the intended search?"}}))?;
+    let project = h.repo("blind")?;
+    git(
+        &project,
+        &["commit", "--allow-empty", "-m", "Original version"],
+    )?;
+    let run = h.svc.post("/runs",&json!({"path":project,"prompt":"Measure approaches with blind review","coordinator":"first","workers":["writer","writer-two"],"compare":true,"delivery":"deploy","destination":"staging","recipe":{"checks":[["true"]],"preview":[example("fixture-agent")?,"serve-preview"],"rubric":"Which preview best serves the intended search?"}}))?;
+    let path = common::run_path(&run)?;
     h.goto()?;
     h.run_button("Measure approaches with blind review")
         .click()?;
@@ -957,14 +1062,128 @@ fn blind(h: &Harness) -> Result<()> {
     }
     h.click("Tie")?;
     b.text("tie").visible()?;
-    b.label("Selected implementation").select("balanced")?;
+    let head = git(&project, &["rev-parse", "HEAD"])?;
+    if h.mobile {
+        h.click("Hold auto-land")?;
+        h.button("Resume auto-deploy…").visible()?;
+    }
+    let picker = b.label("Selected implementation");
+    picker.select("balanced")?;
+    h.click("Cancel selection")?;
+    picker.value("")?;
+    picker.select("balanced")?;
+    if h.mobile {
+        h.click("Select implementation")?;
+        b.role("group", "Experiment decision")
+            .contains("Selected")?;
+        h.click("Implementations")?;
+    }
+    let confirm = b.role("dialog", "Deploy to staging?");
+    let open = h.button("Land and deploy…");
+    open.click()?;
+    confirm.contains("balanced")?;
+    confirm.contains("main")?;
+    h.button("Cancel").focused()?;
+    h.capture("deployment-review")?;
+    b.key("\u{e00c}")?;
+    confirm.absent()?;
+    open.focused()?;
+    ensure!(h.svc.get(&path)?["state"] == "review");
+    ensure!(git(&project, &["rev-parse", "HEAD"])? == head);
+    let live: Value = serde_json::from_slice(&fs::read(h.dir.path().join("live.json"))?)?;
+    ensure!(live["digest"] == "sha256:previous");
+    let build_gate = adapter.with_extension("wait-for-build");
+    let status_gate = adapter.with_extension("wait-for-status");
+    if h.mobile {
+        b.cdp(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":320,"height":568,"deviceScaleFactor":2,"mobile":true}),
+        )?;
+        b.eval("document.documentElement.style.fontSize = '30px'", vec![])?;
+        open.click()?;
+        confirm.visible()?;
+        ensure!(
+            b.eval(
+                r#"
+            const dialog = document.querySelector('[role="dialog"]');
+            const description = document.getElementById(dialog.getAttribute('aria-describedby'));
+            return dialog.scrollHeight > dialog.clientHeight && dialog.scrollTop === 0 &&
+                document.activeElement === dialog.querySelector('h2') &&
+                description?.textContent.includes('balanced');
+        "#,
+                vec![]
+            )? == true,
+            "the initial focus hid the deployment details"
+        );
+        b.key("\u{e00c}")?;
+        confirm.absent()?;
+        b.eval(
+            "document.documentElement.style.removeProperty('font-size')",
+            vec![],
+        )?;
+        b.cdp(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":412,"height":839,"deviceScaleFactor":2.625,"mobile":true}),
+        )?;
+        fs::write(&build_gate, "")?;
+        fs::write(&status_gate, "")?;
+        h.click("Experiment")?;
+        h.click("Resume auto-deploy…")?;
+        confirm.contains("balanced")?;
+        h.button("Resume auto-deploy").tap()?;
+    } else {
+        b.key("\u{e007}")?;
+        delay_browser_request(b, "POST", &path, false)?;
+        h.proxy.inject(Once::CommandFailure("select"));
+        h.click("Land and deploy")?;
+        wait_for_delayed_request(b)?;
+        h.button("Cancel").absent()?;
+        h.click("Close")?;
+        confirm.absent()?;
+        open.focused()?;
+        release_browser_request(b)?;
+        b.text("Temporarily unavailable").visible()?;
+        ensure!(git(&project, &["rev-parse", "HEAD"])? == head);
+        open.click()?;
+        h.button("Land and deploy").focus()?;
+        b.key("\u{e007}")?;
+    }
     b.role("group", "Experiment decision").contains("Landed")?;
+    if h.mobile {
+        // Complete the build between tapping Hold and receiving the command.
+        // This forces a conflict with a newer revision of the same release.
+        delay_browser_request(b, "POST", &path, false)?;
+        h.click("Hold release")?;
+        wait_for_delayed_request(b)?;
+        fs::remove_file(build_gate)?;
+        until("reading the release baseline", || {
+            Ok((h.svc.get(&path)?["releases"][0]["state"] == "reading-baseline").then_some(()))
+        })?;
+        release_browser_request(b)?;
+        b.text("On hold").visible()?;
+        fs::remove_file(status_gate)?;
+        h.button("Cancel release").visible()?;
+        let resume = h.button("Resume release…");
+        resume.click()?;
+        let dialog = b.role("dialog", "Resume release to staging?");
+        let commit = git(&project, &["rev-parse", "HEAD"])?;
+        dialog.contains(&commit[..10])?;
+        h.click("Cancel")?;
+        resume.focused()?;
+        ensure!(h.svc.get(&path)?["releases"][0]["held"] == true);
+        let live: Value = serde_json::from_slice(&fs::read(h.dir.path().join("live.json"))?)?;
+        ensure!(live["digest"] == "sha256:previous");
+        resume.click()?;
+        h.button("Resume release").tap()?;
+        dialog.absent()?;
+    }
     h.click("View decision details")?;
     valid_commit(b)?;
     h.click("Close dialog")?;
     b.text("Live and healthy").visible()?;
     let live: Value = serde_json::from_slice(&fs::read(h.dir.path().join("live.json"))?)?;
-    ensure!(live["healthy"] == true);
+    ensure!(live["healthy"] == true && live["digest"] != "sha256:previous");
+    ensure!(git(&project, &["rev-parse", "HEAD"])? != head);
     b.text(live["digest"].as_str().unwrap()).visible()
 }
 macro_rules! scenario {
@@ -1261,6 +1480,50 @@ scenario!(
     mobile_blocked_milestone,
     blocked_milestone
 );
+
+fn retry_at_target(h: &Harness) -> Result<()> {
+    // The fixture spends five tokens on the plan and five on the blocked worker.
+    let goal = "Recover the fixture milestone";
+    fs::write(h.dir.path().join("milestone-gate"), "")?;
+    let run = h.svc.post(
+        "/runs",
+        &json!({"path":h.repo("budget")?, "prompt":goal,"coordinator":"first",
+            "workers":["writer"],"token_target":10,"recipe":{"checks":[["true"]]}}),
+    )?;
+    let path = common::run_path(&run)?;
+    h.svc.wait_state(&path, "budget")?;
+    h.goto()?;
+    if h.mobile {
+        h.click("Runs")?;
+        h.b.label("All runs").visible()?;
+        ensure!(h.b.eval("const cell = document.querySelector('.runs-index tbody td:nth-child(2)'); return cell.clientWidth >= cell.scrollWidth",vec![])? == true,
+            "token target status extends past the run card");
+    }
+    h.run_button(goal).click()?;
+    h.click("Milestones")?;
+    h.click("Retry milestone")?;
+    let review = h.b.role("dialog", "Remove the token target?");
+    review.contains("entire run")?;
+    h.button("Cancel").focused()?;
+    h.b.key("\u{e007}")?;
+    review.absent()?;
+    h.button("Retry milestone").focused()?;
+    ensure!(h.svc.get(&path)?["input"]["token_target"] == 10);
+    h.b.xpath("//button[@data-task='recover-export']").click()?;
+    h.b.role("dialog", "Recover the export.")
+        .xpath(".//button[normalize-space(.)='Retry milestone']")
+        .click()?;
+    review.visible()?;
+    h.click("Remove target and retry")?;
+    review.absent()?;
+    ensure!(h.svc.get(&path)?["input"]["token_target"] == 0);
+    h.no_overflow()
+}
+scenario!(
+    desktop_retry_at_target,
+    mobile_retry_at_target,
+    retry_at_target
+);
 fn turn_activity(h: &Harness) -> Result<()> {
     let folder = h.repo("formatted-activity")?.join("packages/cli");
     fs::create_dir_all(&folder)?;
@@ -1333,7 +1596,8 @@ fn turn_activity(h: &Harness) -> Result<()> {
     h.click("Agents")?;
     h.click("Activity Log")?;
     h.proxy.inject(Once::LogFailure);
-    h.b.label("View log for Create the run plan").click()?;
+    h.b.role("button", "View log for Create the run plan")
+        .click()?;
     h.click("Try again")?;
     let log_file = log;
     let log = h.b.label("Turn log");
@@ -1424,6 +1688,8 @@ fn live_turn_log(h: &Harness) -> Result<()> {
     h.b.label("View log for Stream this answer").click()?;
     let log = h.b.label("Turn log");
     log.contains("The live answer")?;
+    let status = log.xpath(".//*[@role='status']");
+    status.contains("Newest first · Live")?;
     let saved = h.svc.get(&path)?;
     let turn = saved["turns"]
         .as_array()
@@ -1451,6 +1717,7 @@ fn live_turn_log(h: &Harness) -> Result<()> {
     first.contains("Live output 27")?;
     let selected = first.xpath(".//button");
     selected.focus()?;
+    status.contains("Newest first · Paused")?;
     if selected.attr("aria-expanded")? != "true" {
         h.b.key("\u{e007}")?;
     }
@@ -1469,6 +1736,7 @@ fn live_turn_log(h: &Harness) -> Result<()> {
     );
     h.click("Show newer output")?;
     first.contains("Arrived while reading")?;
+    status.contains("Newest first · Live")?;
     let region = h.b.role("region", "Log messages");
     region.focus()?;
     h.b.key("\u{e00f}")?; // Page Down
@@ -1499,10 +1767,11 @@ fn live_turn_log(h: &Harness) -> Result<()> {
     h.click("Go live")?;
     first.contains("Another update")?;
     h.click("Pause updates")?;
+    status.contains("Newest first · Paused")?;
     fs::write(h.dir.path().join("chat-gate"), "")?;
     h.button("Go live").absent()?;
     first.contains("Another update")?;
-    h.click("Latest")?;
+    h.click("Show newer output")?;
     log.contains("is complete.")?;
     h.no_overflow()
 }
@@ -1645,9 +1914,29 @@ fn chat_history(h: &Harness) -> Result<()> {
     history.xpath(".//code[.='total']").visible()?;
     history.xpath(".//img").absent()?;
     history.xpath(".//li[.='Check row 45']").visible()?;
+    if h.mobile {
+        b.cdp(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":640,"height":320,"deviceScaleFactor":2,"mobile":true}),
+        )?;
+        until("resized chat follows the latest reply", || {
+            Ok((b.eval("const el = document.querySelector('.chat-history'); return innerHeight === 320 && el.scrollHeight - el.scrollTop - el.clientHeight < 2", vec![])? == true).then_some(()))
+        })?;
+    }
     history.focus()?;
     b.key("\u{e011}")?; // Home
     h.button("Latest messages ↓").visible()?;
+    if h.mobile {
+        b.cdp(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":412,"height":839,"deviceScaleFactor":2.625,"mobile":true}),
+        )?;
+        h.button("Latest messages ↓").visible()?;
+        ensure!(
+            history.property("scrollTop")? == 0,
+            "resizing skipped the earlier messages"
+        );
+    }
     b.label("Message").fill("Keep this draft")?;
     h.click("Coordinator chat")?;
     h.click("Agent setup")?;
@@ -2315,6 +2604,8 @@ fn runs_navigation(h: &Harness) -> Result<()> {
     );
     h.click("Runs")?;
     h.b.label("All runs").visible()?;
+    h.b.xpath("//main//h1[normalize-space(text()[1])='Runs']")
+        .focused()?;
     h.b.xpath("//nav[contains(@class,'run-nav')]//button[contains(@class,'run-settings-button')]")
         .absent()?;
     h.capture("runs-index")?;
@@ -2516,7 +2807,7 @@ fn delete_from_settings(h: &Harness) -> Result<()> {
     h.click("Run settings")?;
     h.click("Delete run")?;
     h.click("Delete permanently")?;
-    h.b.role("heading", "What should we build?").visible()?;
+    h.b.role("heading", "What should we build?").focused()?;
     h.run_button("Quote export").absent()?;
     ensure!(h.svc.get(&path).is_err());
     ensure!(repo.join(".git").is_dir());
@@ -2569,37 +2860,101 @@ fn assignment_map(h: &Harness) -> Result<()> {
     ensure!(bounds == workspace_bounds()?);
     let width_without_dock = table_width()?;
     ensure!(width_without_dock == width_with_dock);
+    let fits = |table: &str| -> Result<()> {
+        ensure!(b.eval(r#"
+            const list = document.querySelector('table[aria-label="' + arguments[0] + '"]');
+            const container = list.parentElement;
+            return container.scrollWidth <= container.clientWidth + 1 &&
+                [...list.querySelectorAll('tbody td')].every(cell => cell.scrollWidth <= cell.clientWidth + 1);
+        "#, vec![json!(table)])? == true, "{table} hides a field or requires horizontal scrolling");
+        Ok(())
+    };
+    fits("Milestones")?;
+    h.capture("milestones")?;
+    if h.mobile {
+        b.cdp(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":320,"height":740,"deviceScaleFactor":2,"mobile":true}),
+        )?;
+        b.eval("const root = document.documentElement; root.style.fontSize = parseFloat(getComputedStyle(root).fontSize) * 2 + 'px'", vec![])?;
+        until(
+            "navigation and milestone controls fit with text doubled",
+            || {
+                Ok((b.eval(r#"
+                const controls = document.querySelectorAll('.workspace-nav button, .milestone-views button');
+                const brand = document.querySelector('.brand');
+                const jump = document.querySelector('.jump-trigger');
+                return innerWidth === 320 && controls.length === 6 &&
+                    brand.scrollWidth <= brand.clientWidth + 1 &&
+                    brand.getBoundingClientRect().right <= jump.getBoundingClientRect().left + 1 &&
+                    [...controls].every(button => {
+                        const {left, right, width} = button.getBoundingClientRect();
+                        return width > 0 && left >= 0 && right <= innerWidth + 1 &&
+                            button.scrollWidth <= button.clientWidth + 1;
+                    });
+            "#, vec![])? == true).then_some(()))
+            },
+        )?;
+        fits("Milestones")?;
+        b.eval(
+            "document.documentElement.style.removeProperty('font-size')",
+            vec![],
+        )?;
+        b.cdp(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":412,"height":839,"deviceScaleFactor":2.625,"mobile":true}),
+        )?;
+    }
+    let order = || {
+        b.eval("return Array.from(document.querySelectorAll('.milestone-table tbody [data-task]'), e=>e.dataset.task).join(',')",vec![])
+    };
     for column in ["Owner", "Status", "Milestone", "Completed"] {
-        let head = b.xpath(&format!(
-            "//table[@aria-label='Milestones']//th[button[contains(.,'{column}')]]"
-        ));
-        let button = b.xpath(&format!(
-            "//table[@aria-label='Milestones']//th/button[contains(.,'{column}')]"
-        ));
-        button.click()?;
-        ensure!(
-            head.attr("aria-sort")?
-                == if column == "Completed" {
-                    "descending"
-                } else {
-                    "ascending"
-                }
-        );
-        button.click()?;
-        ensure!(
-            head.attr("aria-sort")?
-                == if column == "Completed" {
-                    "ascending"
-                } else {
-                    "descending"
-                }
-        );
+        let desc = column == "Completed";
+        if h.mobile {
+            let key = column.to_lowercase();
+            b.label("Sort milestones by").select(&key)?;
+            h.click(if desc {
+                "Sort ascending"
+            } else {
+                "Sort descending"
+            })?;
+            b.label("Sort milestones by").value(&key)?;
+            h.button(if desc {
+                "Sort descending"
+            } else {
+                "Sort ascending"
+            })
+            .visible()?;
+        } else {
+            let head = b.xpath(&format!(
+                "//table[@aria-label='Milestones']//th[button[contains(.,'{column}')]]"
+            ));
+            h.click(column)?;
+            ensure!(head.attr("aria-sort")? == if desc { "descending" } else { "ascending" });
+            h.click(column)?;
+            ensure!(head.attr("aria-sort")? == if desc { "ascending" } else { "descending" });
+        }
         if column == "Milestone" {
-            ensure!(b.eval("return Array.from(document.querySelectorAll('.milestone-table tbody [data-task]'), e=>e.dataset.task).join(',')",vec![])?=="ui,api,foundation");
+            ensure!(order()? == "ui,api,foundation");
+            h.click("Map")?;
+            b.label("Assignment map, scroll to pan").visible()?;
+            b.eval("history.back()", vec![])?;
+            b.label("Milestones").visible()?;
+            ensure!(order()? == "ui,api,foundation");
+            b.reload()?;
+            b.label("Milestones").visible()?;
+            ensure!(order()? == "ui,api,foundation");
         }
     }
+    let (received, release) = h.proxy.hold_page("/usage");
     b.xpath("//tr[td/button[@data-task='api']]/td[2]").click()?;
     b.role("dialog", "Add persistence.").visible()?;
+    received.recv_timeout(std::time::Duration::from_secs(10))?;
+    h.loading_bar().contains("Loading milestone usage…")?;
+    let _ = release.send(());
+    b.xpath("//table[@aria-label='Milestone activity']//tbody/tr[1]")
+        .visible()?;
+    fits("Milestone activity")?;
     b.text("The persistence owner can verify the storage contract against the foundation commit.")
         .visible()?;
     h.click("Open milestone foundation")?;
@@ -2949,10 +3304,30 @@ fn settled_token_receipts(h: &Harness) -> Result<()> {
     b.role("combobox", "Role").select("pricing")?;
     tariff.absent()?;
     let price_row = b.xpath("//table[@aria-label='Usage by agent and model']/tbody");
+    if h.mobile {
+        b.cdp(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":320,"height":680,"deviceScaleFactor":2,"mobile":true}),
+        )?;
+    }
     price_row.xpath(".//button").click()?;
     price_row
         .xpath(".//dt[.='Uncategorized']/following-sibling::dd[.='5']")
         .visible()?;
+    ensure!(
+        b.eval(
+            r#"
+        const table = document.querySelector('table[aria-label="Usage by agent and model"]');
+        const box = table.parentElement;
+        const agent = table.querySelector('tbody button');
+        return box.scrollWidth <= box.clientWidth + 1 && agent.offsetHeight < 100 &&
+          [...table.querySelectorAll('tbody td')].every(c => c.scrollWidth <= c.clientWidth + 1);
+    "#,
+            vec![]
+        )? == true,
+        "agent, cost and settled usage must fit together"
+    );
+    h.capture("agent-receipts")?;
     Ok(())
 }
 scenario!(
@@ -3150,6 +3525,23 @@ fn stacked_metrics(h: &Harness) -> Result<()> {
     b.goto(&format!("{}&from={}&to={}", b.url()?, at + 500, at + 1500))?;
     worker_row.xpath(".//button").click()?;
     worker_row.contains("No final token counts in the selected time range.")?;
+    b.role("combobox", "Time range").select("all")?;
+    b.role("combobox", "Metric").select("tokens")?;
+    b.role("combobox", "Chart view").select("pie")?;
+    let share = b.label("Usage share by agent and model");
+    share.visible()?;
+    b.goto(&format!(
+        "{}&from={}&to={}",
+        b.url()?,
+        at + 29000,
+        at + 31000
+    ))?;
+    b.role("combobox", "Chart view").value("pie")?;
+    b.text("Showing negative usage adjustments in stacked bars.")
+        .visible()?;
+    share.absent()?;
+    correction.visible()?;
+    increase.visible()?;
     h.no_overflow()
 }
 scenario!(
@@ -3186,6 +3578,35 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     let minimize = h.button("Minimize chat");
     ensure!(launcher.attr("aria-expanded")? == "true");
     b.label("Message").fill("Read the attachment")?;
+    let check_composer = |width, height| -> Result<()> {
+        b.cdp(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":width,"height":height,"deviceScaleFactor":2,"mobile":true}),
+        )?;
+        until("message and Send are reachable on a short screen", || {
+            let reachable = b.eval(r#"
+                return ['textarea[aria-label=Message]', 'button[aria-label=Send]'].every(selector => {
+                    const el = document.querySelector('.chat-panel ' + selector);
+                    const r = el.getBoundingClientRect();
+                    return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth &&
+                        el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+                });
+            "#, vec![])?;
+            Ok((reachable == true).then_some(()))
+        })?;
+        Ok(())
+    };
+    let portrait = || {
+        b.cdp(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":412,"height":839,"deviceScaleFactor":2.625,"mobile":true}),
+        )
+    };
+    if h.mobile {
+        check_composer(640, 320)?;
+        h.capture("chat-landscape")?;
+        portrait()?;
+    }
     minimize.focus()?;
     b.key("\u{e007}")?;
     b.role("dialog", "Coordinator chat").absent()?;
@@ -3199,11 +3620,31 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     b.role("region", "Coordinator chat").visible()?;
     b.xpath("//header[@class='chat-header']").absent()?;
     h.button("Return to dock").absent()?;
+    if h.mobile {
+        check_composer(320, 568)?;
+        check_composer(640, 320)?;
+        portrait()?;
+    }
     b.label("Message").value("Read the attachment")?;
     h.click("Attachment options")?;
     h.button("Attach files").visible()?;
     b.key("\u{e00c}")?;
     ensure!(b.eval("const r=document.querySelector('.conversation-page .chat-composer').getBoundingClientRect(); return r.bottom <= innerHeight && r.bottom > innerHeight - 100 && !!document.querySelector('.composer-profile').textContent.trim()",vec![])? == true, "chat composer must be visible at the foot of the viewport");
+    b.eval(r#"const dt = new DataTransfer();
+      for (let i = 0; i < 17; i++) dt.items.add(new File(["note"], i + ".txt"));
+      const picker = document.querySelector('input[aria-label="Chat attachments"]'); picker.files = dt.files;
+      picker.dispatchEvent(new Event("change",{bubbles:true}));"#,vec![])?;
+    h.button("Send").enabled(false)?;
+    b.label("Message").focus()?;
+    b.key("\u{e007}")?;
+    h.click("Runs")?;
+    h.run_button("Quote export").visible()?;
+    b.eval("history.back()", vec![])?;
+    b.role("region", "Coordinator chat").visible()?;
+    h.button("Send").enabled(false)?;
+    h.click("Dismiss")?;
+    b.label("Message").value("Read the attachment")?;
+    h.button("Send").enabled(true)?;
     b.eval(r#"const dt = new DataTransfer(); dt.items.add(new File(["Measure receipt latency"], "work-notes.txt"));
       const picker = document.querySelector('input[aria-label="Chat attachments"]'); picker.files = dt.files;
       picker.dispatchEvent(new Event("change",{bubbles:true}));"#,vec![])?;
@@ -3245,8 +3686,12 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     minimize.click()?;
     h.click("Milestones")?;
     h.click("Add task")?;
-    b.label("Describe the work to add")
-        .fill("Add a timing milestone after the gate")?;
+    let task = b.label("Describe the work to add");
+    task.focus()?;
+    b.cdp("Input.insertText", json!({"text":"é".repeat(3001)}))?;
+    ensure!(task.attr("aria-invalid")? == "true");
+    h.button("Request milestones").enabled(false)?;
+    task.fill("Add a timing milestone after the gate")?;
     b.cdp(
         "Emulation.setEmulatedMedia",
         json!({"features":[{"name":"prefers-reduced-motion","value":if h.mobile {"reduce"} else {"no-preference"}}]}),
@@ -3361,9 +3806,17 @@ fn full_chat_and_task_proposal(h: &Harness) -> Result<()> {
     ensure!(current["round"] == 2 && current["tasks"][1]["round"] == 2);
     h.click("Table")?;
     h.click("Earlier milestones")?;
-    h.click("Completed")?;
+    if h.mobile {
+        b.label("Sort milestones by").select("completed")?;
+    } else {
+        h.click("Completed")?;
+    }
     b.xpath("//table[@aria-label='Milestones']/tbody/tr[1][td/button[@data-task='timing']]/td/time[@datetime]").visible()?;
-    h.click("Completed")?;
+    h.click(if h.mobile {
+        "Sort ascending"
+    } else {
+        "Completed"
+    })?;
     b.xpath("//table[@aria-label='Milestones']/tbody/tr[1][td/button[@data-task='export']]/td/time[@datetime]").visible()?;
     h.click("Kanban")?;
     h.capture("kanban")?;

@@ -38,6 +38,7 @@
   min-width: 0;
   font-size: 0.8rem;
 }
+.run-metrics button { max-width: 100%; overflow-wrap: anywhere; }
 .run-metrics [data-slot="native-select-wrapper"],
 .run-metrics select {
   width: 100%;
@@ -185,6 +186,29 @@
 .settled-token-list dd { margin: 0; font-variant-numeric: tabular-nums; }
 .settled-token-list > .settled-input { padding-inline-start: 1.5rem; color: var(--muted); font-size: .85rem; }
 
+.agent-usage { min-width:0; container-type:inline-size; }
 .agent-usage-row { position: relative; }
+.agent-usage-row td { white-space:normal; overflow-wrap:anywhere; }
 .agent-usage-row .disclosure-trigger { position: static; white-space: normal; height: auto; }
 .agent-usage-row .disclosure-trigger::after { content: ""; position: absolute; inset: 0; cursor: pointer; }
+@container (max-width:40rem) {
+  .agent-usage [data-slot=table-container] { background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); }
+  .agent-usage thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .agent-usage :is(table,tbody), .agent-usage tbody tr:not([hidden]) { display:block; }
+  .agent-usage tbody:not(:last-child) { border-bottom:1px solid var(--line); }
+  .agent-usage tbody tr.agent-usage-row {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0 .65rem;
+    padding:.35rem 1rem .8rem; border:0;
+  }
+  .agent-usage .agent-usage-row td { padding:0; border:0; min-width:0; text-align:start; }
+  .agent-usage-row td:nth-child(-n+2) { grid-column:1/-1; }
+  .agent-usage .agent-usage-row td:nth-child(2) { padding-inline-start:1.6rem; color:var(--muted); }
+  .agent-usage-row .disclosure-trigger { min-height:44px; padding-inline:0; }
+  .agent-usage-row td[data-label]::before { display:block; content:attr(data-label); color:var(--muted); margin-top:.7rem; }
+  .agent-usage td[colspan] { display:block; padding:.25rem 1rem .5rem; border:0; }
+  .agent-usage .settled-token-list > div { padding-inline:0; }
+  .agent-usage .settled-token-list > .settled-input { padding-inline-start:1rem; }
+}
+@container (max-width:17rem) {
+  .agent-usage tbody tr.agent-usage-row { grid-template-columns:minmax(0,1fr); }
+}

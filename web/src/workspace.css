@@ -56,7 +56,8 @@
 .window-status [data-slot=progress] { position:absolute; inset:0 0 auto; height:2px; border-radius:0; }
 body:has(.window-status[data-loading=true]):has(.map-screen,.work-detail-dialog) { --loading-height:var(--header-height); }
 @media(max-width:720px) {
-  :root { --header-height:3.5rem; --header-pad:1rem; --brand-space:min(15rem,100vw - 10.75rem); }
+  /* Reserve the three 44px header controls even when text is enlarged. */
+  :root { --header-height:3.5rem; --header-pad:1rem; --brand-space:min(15rem,100vw - 132px - 1.55rem); }
   .window-status .loading-mark { width:1.85rem; height:1.85rem; }
 }
 .window-status [data-slot=progress-indicator] { width: 35%; background: var(--clay); animation: loading-bar 1.35s ease-in-out infinite alternate; }
@@ -71,7 +72,6 @@ body:has(.window-status[data-loading=true]):has(.map-screen,.work-detail-dialog)
 .run-body, .run-body > section { width: 100%; }
 .coordinator-chat { position: fixed; right: 0; bottom: max(.5rem, env(safe-area-inset-bottom)); z-index: 20; display:flex; flex-direction:column; align-items:flex-end; gap:.4rem; }
 .coordinator-chat .chat-launcher { margin-inline-end:max(.8rem, env(safe-area-inset-right)); }
-.chat-panel { width: min(24rem, calc(100vw - 1.5rem)); height: min(25rem, 43dvh); }
 .chat-header { background: var(--paper); }
 .coordinator-status { padding: .4rem 1rem; background: var(--clay-wash); color: var(--clay); font-size: .82rem; font-weight: 550; }
 .chat-empty { padding: .25rem 0; }
@@ -106,10 +106,6 @@ body:has(.window-status[data-loading=true]):has(.map-screen,.work-detail-dialog)
 .map-screen > .dialog-heading { margin: 0 .4rem .5rem; }
 .map-screen .assignment-map { flex: 1; min-height: 0; }
 .map-screen .assignment-map h2 { display: none; }
-@media (max-width: 720px) {
-  .coordinator-chat .chat-panel { width: 100vw; height: min(18rem, 36dvh); border-radius: var(--radius) var(--radius) 0 0; }
-}
-
 .map-world .map-node {position:absolute;}
 .conversation-page .chat-panel { width:100%; height:clamp(24rem,70dvh,58rem); }
 .view-selector,.filter-controls,.activity-pages,.milestone-meta {display:flex; align-items:center; flex-wrap:wrap; gap:.5rem;}

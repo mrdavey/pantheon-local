@@ -143,6 +143,7 @@ export function RunSettings({
                 {{ review: "Review before landing", auto: "Auto-land", deploy: "Auto-deploy" }[
                   run.input.delivery || "review"
                 ] || run.input.delivery}
+                {run.input.delivery === "deploy" && <> to <strong>{run.input.destination}</strong></>}
               </dd>
             </dl>
             {(!landed || overBudget) && (

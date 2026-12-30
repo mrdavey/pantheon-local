@@ -21,7 +21,7 @@
 .brand-emblem svg { width:1.95rem; height:1.95rem; }
 .brand-local { font-weight:500; }
 .header-actions,.local-indicator,.appearance,.run-strip span,.run-title { display:flex; align-items:center; }
-.header-actions { gap:1rem; margin-inline-start:auto; }
+.header-actions { flex:none; gap:1rem; margin-inline-start:auto; }
 .header-actions .header-new { min-height:2.25rem; padding:.35rem .7rem; font-size:.87rem; }
 .local-indicator { gap:.5rem; font-size:.82rem; color:var(--muted); }
 .local-indicator i { width:.48rem; height:.48rem; border-radius:50%; background:var(--amber); }
@@ -80,7 +80,7 @@
 .run-strip svg { width:1rem; height:1rem; }
 .run-strip span:first-child svg { color:var(--clay); }
 .run-crumb,.map-node small,.milestone-table time { font-family:var(--mono); }
-.run-heading { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.4rem 1rem; align-items:center; }
+.run-heading { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.4rem 1rem; align-items:center; container-type:inline-size; }
 .run-heading .run-family { grid-column:1/-1; }
 .run-crumb { color:var(--muted); font-size:.8rem; }
 .run-crumb span { margin-inline:.45rem; color:var(--input-line); }
@@ -98,9 +98,23 @@
   padding:.5rem .72rem .65rem; color:var(--muted); font-size:.89rem; font-weight:520; position:relative;
 }
 .run-tabs button:focus-visible { outline-offset:-2px; }
+:is(.run-tabs,.run-nav)[data-more-left] { --fade-start:1.25rem; }
+:is(.run-tabs,.run-nav)[data-more-right] { --fade-end:1.25rem; }
+:is(.run-tabs,.run-nav):is([data-more-left],[data-more-right]):not(:has(:focus-visible)) {
+  mask-image:linear-gradient(to right,transparent,#000 var(--fade-start,0px),#000 calc(100% - var(--fade-end,0px)),transparent);
+}
 .run-tabs button[aria-pressed=true] { color:var(--ink); }
 .run-tabs button[aria-pressed=true]::after { content:""; position:absolute; inset:auto .45rem 0; height:2px; border-radius:2px; background:var(--sun); }
 .run-tabs button[aria-pressed=true] svg { color:var(--clay); }
+
+/* Let search yield space before clipping the appearance or connection state. */
+@media (min-width:721px) {
+  .workbench-header .jump-trigger { flex-shrink:1; min-width:0; }
+}
+@media (min-width:721px) and (max-width:820px) {
+  .workbench-header .jump-trigger kbd { display:none; }
+  .header-actions { gap:.5rem; }
+}
 
 /* Let a long run history displace the print rather than cover controls. */
 @media (min-width:721px) {
@@ -121,7 +135,7 @@
   .workbench-content { display:block; flex:1; min-height:0; overflow:auto; scroll-padding-bottom:4.5rem; }
   .app main { overflow:visible; padding:1.55rem 1rem 4.5rem; }
   .workbench-header { flex:none; padding:.25rem .55rem .25rem var(--header-pad); gap:0; }
-  .brand { font-size:1rem; gap:.55rem; margin-inline-end:auto; }
+  .brand { container-type:inline-size; font-size:1rem; gap:.55rem; margin-inline-end:auto; }
   .brand-emblem { width:1.85rem; height:1.85rem; }
   .brand-emblem svg { width:1.65rem; height:1.65rem; }
   .header-actions { gap:0; margin:0; }
@@ -133,8 +147,8 @@
   .appearance option { color:var(--ink); background:var(--paper); }
   .sidebar { border:0; border-bottom:1px solid var(--line); }
   .sidebar-content { height:auto; padding:.2rem .65rem; }
-  .workspace-nav { display:flex; gap:.2rem; }
-  .workspace-nav button { flex:1 1 auto; justify-content:center; gap:.35rem; width:auto; padding:.4rem; font-size:.84rem; white-space:nowrap; min-height:44px; }
+  .workspace-nav { display:flex; flex-wrap:wrap; gap:.2rem; }
+  .workspace-nav button { flex:1 0 auto; justify-content:center; gap:.35rem; width:auto; max-width:100%; padding:.4rem; font-size:.84rem; min-height:44px; }
   .workspace-nav button svg { width:1rem; height:1rem; }
   .nav-count { margin:0; min-width:1.15rem; }
   .nav-heading { display:none; }
@@ -162,8 +176,18 @@
 }
 @media(max-width:370px) {
   .workspace-nav button svg { display:none; }
-  .brand-local { display:none; }
   .app[data-collapsed=true] .workspace-nav button svg { display:block; }
+}
+@container (max-width:10rem) {
+  .brand-local { display:none; }
+}
+@container (max-width:7rem) {
+  .brand > span:last-child { display:none; }
+}
+@container (max-width:17rem) {
+  .run-heading .run-crumb { grid-column:1/-1; }
+  .run-heading .run-meta { grid-area:2/1/3/-1; justify-content:space-between; }
+  .run-heading .run-title { grid-area:3/1/4/-1; }
 }
 
 :where([data-slot="button"]) {
@@ -194,7 +218,8 @@ summary:focus-visible {
   outline-offset: 2px;
 }
 .view-selector { gap: .2rem; }
-.view-selector button {
+.milestone-views { display:flex; gap:inherit; }
+.view-selector > button, .milestone-views button {
   border: 1px solid var(--line);
   background: var(--rail);
   border-radius: 5px;
@@ -251,6 +276,8 @@ summary:focus-visible {
 .milestone-table time {
   font-size: 0.79rem;
 }
+.work-detail-dialog .work-details + button { margin-top:.65rem; }
+.work-detail-dialog [aria-label="Milestone activity"] { margin-top:1.2rem; }
 .milestone-links {
   display: flex;
   gap: 0.45rem;
@@ -381,6 +408,9 @@ summary:focus-visible {
 }
 .disclosure-trigger[data-slot] {
   width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -419,8 +449,8 @@ summary:focus-visible {
     border-radius: 8px;
   }
   .coordinator-chat .chat-panel {
-    width: clamp(15rem, 24vw, 22rem);
-    height: min(32rem, 50dvh);
+    width: clamp(21rem, 27vw, 25rem);
+    height: min(32rem, max(24rem, 54dvh), calc(100dvh - var(--header-height) - 4rem));
     border-radius: var(--radius); margin-inline-end:.8rem;
   }
 }
@@ -473,11 +503,19 @@ summary:focus-visible {
   overflow-wrap: anywhere;
 }
 .dialog-heading { flex-wrap: wrap; gap: .5rem 1rem; }
+.dialog-heading:has(> .dialog-actions:nth-child(2) > button:only-child) { flex-wrap:nowrap; }
+.dialog-heading h2 { min-width:0; overflow-wrap:anywhere; }
 .dialog-actions { display: flex; align-items: center; gap: .5rem; margin-inline-start: auto; }
 .dialog-heading [data-size="sm"] { min-height: 44px; padding: .5rem .85rem; }
 .dialog-actions [data-size="icon"] { width: 44px; height: 44px; min-height: 44px; padding: .6rem; }
 .activity-log .activity-type {display:inline-flex;margin-inline-start:.55rem;padding:.1rem .45rem;font-size:.72rem;vertical-align:middle;background:var(--wash);color:var(--muted);}
 .activity-log td:first-child {white-space:normal;overflow-wrap:anywhere;}
+.activity-log button.activity-entry {
+  display:inline; text-align:start; white-space:normal; overflow-wrap:anywhere;
+  padding:0; min-height:0; height:auto; color:inherit; font:inherit; vertical-align:baseline;
+  background:transparent; border:0; box-shadow:none;
+}
+.activity-log .open-row:hover .activity-entry { text-decoration:underline; }
 .open-row:focus-visible {outline:1px solid var(--clay);outline-offset:-2px;}
 table button[data-task],table th button[data-variant=ghost] {box-shadow:none;border-color:transparent;background:transparent;}
 table button[data-task]:hover:not(:disabled),table th button[data-variant=ghost]:hover:not(:disabled) {background:transparent;border-color:transparent;box-shadow:none;}
@@ -487,12 +525,9 @@ input[data-slot=input]:not([type=checkbox],[type=radio],[type=range],[role=combo
 .experiment-next {border-top:1px solid var(--line);padding-top:.8rem;}
 .experiment-next h3 {font-size:1rem;margin:0 0 .45rem;}
 .experiment-library,.experiment-feedback {margin-top:.8rem;}
-@media(max-width:720px) {.activity-log .activity-type {display:table;margin:.25rem 0 0;}}
-
 @media (max-width:720px) {
   .view-selector {gap:.3rem;}
-  .view-selector >small {order:1;flex-basis:100%;margin:0;}
-  .view-selector button {padding-inline:.55rem;}
+  .view-selector > button, .milestone-views button {padding-inline:.55rem;}
 }
 /* Run details */
 .run-name-form {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.45rem .6rem;align-items:center}
@@ -508,6 +543,10 @@ input[data-slot=input]:not([type=checkbox],[type=radio],[type=range],[role=combo
 .filter-chips {display:flex;flex-wrap:wrap;gap:.4rem;margin:.75rem 0}
 .filter-chips button {min-height:1.9rem;max-width:100%;overflow-wrap:anywhere;background:var(--wash);border:1px solid var(--input-line);border-radius:2rem}
 .filter-chips button span {color:var(--muted)}
+.compact-sort { display:none; justify-content:flex-end; align-items:center; gap:.25rem; margin:-.35rem 0 .5rem; color:var(--muted); font-size:.86rem; }
+.compact-sort [data-slot=native-select-wrapper] { width:auto; }
+.compact-sort select { height:44px; padding-block:0; padding-left:.4rem; background:none; border:0; box-shadow:none; }
+.compact-sort button { width:44px; height:44px; padding:0; }
 button.board-card {width:100%;text-align:left;align-items:stretch;gap:.45rem;padding:.8rem}
 .board-card strong {white-space:normal;overflow-wrap:anywhere}
 .board-owner {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;color:var(--muted);font-size:.82rem}
@@ -515,10 +554,15 @@ button.board-card {width:100%;text-align:left;align-items:stretch;gap:.45rem;pad
 /* Give the conversation the remaining viewport, with its own scrollable history. */
 .app main:has(.conversation-page) {display:flex;flex-direction:column;min-height:0;padding-bottom:.75rem}
 .run-workspace:has(.conversation-page),.run-body:has(.conversation-page),.conversation-page,.conversation-page > div,.conversation-page .chat-panel {
-  display:flex;flex-direction:column;flex:1;min-height:0
+  display:flex;flex-direction:column;flex:1 0 auto;min-height:min-content
 }
-.conversation-page .chat-panel {height:auto}
-.conversation-page .chat-history {min-height:3rem}
+.conversation-page .chat-panel {height:auto;overflow:visible}
+/* Only the history scrolls as replies arrive. Let the composer size the page. */
+.conversation-page .chat-history {height:0;flex-basis:0;min-height:7rem}
+.conversation-page .chat-composer {scroll-margin-bottom:.65rem;}
+@media (max-height:460px) {
+  .conversation-page .chat-history { min-height:4rem; padding-block:.45rem; }
+}
 .conversation-page .chat-composer {align-self:center;width:min(100%,56rem);border:1px solid var(--input-line);border-radius:1rem;padding:.6rem .8rem;background:var(--paper)}
 .conversation-page .chat-composer:focus-within {border-color:var(--muted)}
 .conversation-page .chat-composer > div:last-child {display:block}
@@ -529,7 +573,7 @@ button.board-card {width:100%;text-align:left;align-items:stretch;gap:.45rem;pad
 .conversation-page .send-message {display:grid;place-items:center;border-radius:50%;width:2.4rem;height:2.4rem;min-height:0;padding:0}
 @media(max-width:720px) {
   .workbench-content:has(.conversation-page) {display:flex;flex-direction:column;scroll-padding-bottom:0}
-  .app:has(.conversation-page) main {flex:1;min-height:20rem}
+  .app:has(.conversation-page) main {flex:1 0 auto;min-height:min-content}
   .app:has(.conversation-page) .sidebar {align-self:stretch;flex:none}
   .app:has(.conversation-page) .run-strip {padding-bottom:max(.45rem,env(safe-area-inset-bottom))}
 }
@@ -555,6 +599,64 @@ button.board-card {width:100%;text-align:left;align-items:stretch;gap:.45rem;pad
 .run-family a { text-decoration: underline; }
 .run-family ul { padding-inline-start: 1.25rem; }
 .agent-sections { display: flex; flex-wrap: wrap; gap: .25rem; margin-bottom: .75rem; }
+
+/* Use the available panel width, including when Activity is in a detail sheet. */
+.milestones-panel, .activity-log { container-type:inline-size; }
+@container (max-width:43rem) {
+  .view-selector .compact-sort { display:flex; order:2; margin:0 0 0 auto; }
+  .view-selector > small { order:1; margin:0; }
+  :is(.milestones-panel, .activity-log) > [data-slot=table-container] {
+    background:var(--paper); border:1px solid var(--line); border-radius:var(--radius);
+  }
+  :is(.milestones-panel, .activity-log) :is(table, tbody) { display:block; }
+  :is(.milestones-panel, .activity-log) thead { display:none; }
+  :is(.milestones-panel, .activity-log) .open-row {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start;
+    padding:.8rem 1rem; gap:.4rem .7rem; border-bottom:1px solid var(--line);
+  }
+  :is(.milestones-panel, .activity-log) .open-row:last-child { border:0; }
+  :is(.milestones-panel, .activity-log) .open-row td {
+    padding:0; border:0; min-width:0; white-space:normal; overflow-wrap:anywhere;
+  }
+  :is(.milestones-panel, .activity-log) .open-row td:first-child { grid-column:1/-1; min-width:0; }
+  :is(.milestones-panel, .activity-log) .open-row td:nth-child(3) { text-align:end; }
+  :is(.milestones-panel, .activity-log) .open-row td:last-child { grid-column:1/-1; color:var(--muted); }
+  .milestones-panel table button[data-task] { padding:0; width:100%; min-height:44px; }
+  .milestone-table .open-row:not(:has(time)) td:last-child { display:none; }
+  .milestone-table .open-row:has(.milestone-retry) td:nth-child(3) { grid-column:1/-1; text-align:start; }
+  .milestone-table .milestone-retry { margin-left:.5rem; }
+  .activity-log .open-row td time span { display:inline; }
+  .activity-log .filter-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .activity-log .filter-controls input { grid-column:1/-1; }
+  .activity-log .filter-controls select { text-overflow:ellipsis; }
+  .activity-log .activity-pages { justify-content:space-between; }
+  .activity-log .activity-pages [data-slot=native-select-wrapper] { flex-basis:100%; }
+  .view-selector button { min-height:44px; }
+}
+@container (max-width:32rem) {
+  .view-selector { margin-bottom:.45rem; }
+  .view-selector .milestone-views { flex:1 0 58%; }
+  .milestone-views button { flex:1; padding-inline:.4rem; }
+  .milestone-views svg { display:none; }
+  .view-selector .history-toggle { order:1; flex-basis:100%; margin:0; }
+  .view-selector .compact-sort { gap:.1rem; }
+}
+@container (max-width:23rem) {
+  .view-selector .compact-sort > span { display:none; }
+  .view-selector .add-task { padding-inline:.5rem; }
+}
+@container (max-width:17rem) {
+  .view-selector .milestone-views { flex:1 1 100%; flex-wrap:wrap; min-width:0; }
+  .milestone-views button { flex:1 0 auto; }
+  :is(.milestones-panel, .activity-log) .open-row { grid-template-columns:minmax(0,1fr); }
+  :is(.milestones-panel, .activity-log) .open-row td:nth-child(3) { text-align:start; }
+  .activity-log .filter-controls { grid-template-columns:minmax(0,1fr); }
+  .activity-log .activity-type { max-width:100%; margin:0; white-space:normal; }
+}
+@media (max-width:720px) {
+  .agent-sections button { flex:1 0 auto; max-width:100%; padding-inline:.45rem; }
+  .agent-sections svg { display:none; }
+}
 
 .inbox-page { max-width:54rem; margin-inline:auto; }
 .inbox-page .row h2 { font-size:1.05rem; margin:.6rem 0 1rem; }

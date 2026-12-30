@@ -40,8 +40,20 @@ function AddAgent({api, names, profiles, onAdd, onClose}) {
 }
 
 export function Brief({ setup, report, checking, checkError, cwd, followup, implementation, api, agentChoice, onSetup, onCreate, perform, busy }) {
+  // Keep files and unsent settings in this tab. Switching projects must never
+  // transfer a draft (especially its delivery mode) to another implementation.
+  const draftKey = followup ? followup.id + "/" + implementation : "new";
+  const [drafts, setDrafts] = useState(new Map());
+  const draft = drafts.get(draftKey);
+  const {
+    path = followup ? runProjectPath(followup) : cwd,
+    target = branchName(followup?.repo?.Target) || "",
+    prompt = "", suggestion = null, original = "", files = [], fileError = "", briefError = "",
+    coordinator = setup.coordinator || "", coordinatorModels = {}, workers = null, advisor = "",
+    allowChildren = true, unlimited = true, limit = "2", tokens = "", routing = "manual",
+    delivery = "auto", destination = "", compare = false, initialFiles = [], importError = "",
+  } = draft || {};
   const goal = useRef(null);
-  const [path, setPath] = useState(() => followup ? runProjectPath(followup) : cwd);
   const folder = useRef(null);
   // Reveal the project name without changing the editable path or caret.
   useLayoutEffect(() => {
@@ -58,81 +70,67 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
       field.removeEventListener("blur", reveal);
     };
   }, [path]);
-  const [prompt, setPrompt] = useState("");
-  const [suggestion, setSuggestion] = useState(null);
-  const [original, setOriginal] = useState("");
-  const [coordinator, setCoordinator] = useState(agentChoice?.name || setup.coordinator || "");
-  const [coordinatorModels, setCoordinatorModels] = useState({});
-  const [workers, setWorkers] = useState(null);
-  const [advisor, setAdvisor] = useState("");
   const route = useRoute();
   const modelName = route.profile;
-  const [allowChildren, setAllowChildren] = useState(true);
-  const [unlimited, setUnlimited] = useState(true);
-  const [limit, setLimit] = useState("2");
   const validLimit = !allowChildren || unlimited || (/^[1-9][0-9]*$/.test(limit) && Number(limit) <= 4294967295);
-  const [tokens, setTokens] = useState("");
-  const [routing, setRouting] = useState("manual");
-  const [initialFiles, setInitialFiles] = useState([]);
-  const [target, setTarget] = useState(() => branchName(followup?.repo?.Target) || "");
-  const [compare, setCompare] = useState(false);
-  const [delivery, setDelivery] = useState("auto");
-  const [destination, setDestination] = useState("");
+  const tokenError = !/^\d*$/.test(tokens) ? "Enter a whole number of 0 or more." :
+    !Number.isSafeInteger(Number(tokens)) ? `Use ${Number.MAX_SAFE_INTEGER.toLocaleString()} or less.` : "";
   const [destinations, setDestinations] = useState(null);
   const [destinationError, setDestinationError] = useState("");
   const [loadingDestinations, setLoadingDestinations] = useState(false);
-  const panel = route.page === "new" ? route.panel : "";
+  const panel = route.page === "new" && (!route.from || followup) ? route.panel : "";
   const setModal = (panel,profile,slot) => changeRoute({panel,profile,slot});
-  const [files, setFiles] = useState([]);
-  const [fileError, setFileError] = useState("");
-  const [importError, setImportError] = useState("");
   const [briefNotice, setBriefNotice] = useState("");
-  const [briefError, setBriefError] = useState("");
   const [picking, setPicking] = useState(false);
   const [dragging, setDragging] = useState(false);
   async function runBriefTask(fn, message) {
     if (briefNotice) return;
-    setBriefError("");
+    edit({ briefError: "" });
     setBriefNotice(message);
     try { await fn(); }
-    catch (error) { setBriefError(error.message); }
+    catch (error) { edit({ briefError: error.message }); }
     finally { setBriefNotice(""); }
   }
   function addFiles(additions) {
-    try { setFiles(addAttachments(files, additions)); setFileError(""); }
-    catch (error) { setFileError(error.message); }
+    if (!additions.length) return;
+    try { edit({ files: addAttachments(files, additions), fileError: "" }); }
+    catch (error) { edit({ fileError: error.message }); }
   }
   async function pickImports() {
-    setImportError("");
+    edit({ importError: "" });
     setPicking(true);
     try {
       const selection = await api("/pick-initial-files", { path });
-      setInitialFiles(current => [...new Set([...current, ...selection])]);
-    } catch (error) { setImportError(error.message); }
+      edit({ initialFiles: [...new Set([...initialFiles, ...selection])] });
+    } catch (error) { edit({ importError: error.message }); }
     finally { setPicking(false); }
   }
   useEffect(() => {
     if (agentChoice) {
-      setCoordinator(agentChoice.name);
-      setWorkers(defaultWorkers([agentChoice.name]));
+      edit({ coordinator: agentChoice.name, workers: defaultWorkers([agentChoice.name]) });
     }
   }, [agentChoice]);
   const names = availableNames(report);
   const selectedCoordinator = names.includes(coordinator) ? coordinator : names[0] || "";
   const profile = {...setup.profiles?.[selectedCoordinator],...coordinatorModels[selectedCoordinator]};
   const preferred = (setup.workers || []).filter((name) => names.includes(name));
-  const suggestions = agentChoice && names.includes(agentChoice.name) ? [agentChoice.name] : preferred.length ? preferred : names;
+  const suggestions = preferred.length ? preferred : names;
   const selectedWorkers = (workers ?? defaultWorkers(suggestions)).filter(slot => names.includes(slot.profile));
   const agentCount = selectedWorkers.length + 1;
+  function edit(changes) {
+    // Starting a different run updates the default team for future briefs.
+    const team = names.length ? { coordinator: selectedCoordinator, workers: selectedWorkers } : {};
+    setDrafts(current => new Map(current).set(draftKey, { ...team, ...current.get(draftKey), ...changes }));
+  }
   function updateWorker(key, values) {
-    setWorkers(selectedWorkers.map(slot => slot.key === key ? {...slot,...values} : slot));
+    edit({ workers: selectedWorkers.map(slot => slot.key === key ? {...slot,...values} : slot) });
   }
   const editingSlot = selectedWorkers.find(slot => String(slot.key) === route.slot && slot.profile === modelName);
   const editingCoordinator = route.slot == null && modelName === selectedCoordinator;
   const modal = panel === "model" && !editingSlot && !editingCoordinator ? "team" : panel;
   const advisorName = names.includes(advisor) ? advisor : selectedCoordinator;
   const label = (name) => profileLabel(name, setup.profiles[name]);
-  const changePath = (next) => { if (next !== path) { setPath(next); setInitialFiles([]); setImportError(""); } };
+  const changePath = next => { if (next !== path) edit({ path: next, initialFiles: [], importError: "" }); };
   async function loadDestinations() {
     setLoadingDestinations(true);
     setDestinationError("");
@@ -145,20 +143,17 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
     }
   }
   const formBusy = busy || Boolean(briefNotice) || picking;
-  const ready = validLimit && !formBusy && report?.git && path.trim() && prompt.trim() && selectedCoordinator && selectedWorkers.length && (delivery !== "deploy" || destination);
-  const shortcutEnabled = suggestion === null && !fileError && !modal;
+  const shortcutEnabled = suggestion === null && !fileError && !modal && validLimit && !tokenError;
+  const ready = shortcutEnabled && !formBusy && report?.git && path.trim() &&
+    prompt.trim() && selectedCoordinator && selectedWorkers.length && (delivery !== "deploy" || destination);
   function startFromPrompt(event) {
     if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
         event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     event.preventDefault();
-    if (ready && !event.repeat && shortcutEnabled) event.currentTarget.form.requestSubmit();
+    if (ready && !event.repeat) event.currentTarget.form.requestSubmit();
   }
   function finishSuggestion(accept) {
-    if (accept) {
-      setOriginal(original || prompt);
-      setPrompt(suggestion);
-    }
-    setSuggestion(null);
+    edit(accept ? { original: original || prompt, prompt: suggestion, suggestion: null } : { suggestion: null });
     goal.current.focus();
   }
   const create = (event) => {
@@ -172,6 +167,13 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
         subagents: allowChildren, subagent_limit: allowChildren && !unlimited ? Number(limit) : null,
         ...(followup && {followup_of:{run:followup.id, candidate:implementation}}),
         initial_files: initialFiles, target, ...(followup && target ? {base_from_target:true} : {}), compare, delivery, destination: delivery === "deploy" ? destination : "", recipe: { checks: [] },
+      });
+      // An earlier request can finish after navigation or further edits.
+      setDrafts(current => {
+        if (current.get(draftKey) !== draft) return current;
+        const remaining = new Map(current);
+        remaining.delete(draftKey);
+        return remaining;
       });
       onCreate(run, stillHere());
     }, "Starting run…");
@@ -193,18 +195,17 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
           if (!formBusy) addFiles(Array.from(event.dataTransfer.files));
         }}>
         <Textarea ref={goal} id="run-goal" required rows={5} value={prompt} aria-label="Run brief"
-          placeholder="Describe the change and how your team should test it…" onChange={event => setPrompt(event.target.value)}
+          placeholder="Describe the change and how your team should test it…" onChange={event => edit({ prompt: event.target.value })}
           onKeyDown={startFromPrompt} />
         <FileList names={files.map(file => file.name)} disabled={formBusy} remove={i => {
-          setFiles(current => current.filter((_, index) => i !== index));
-          setFileError("");
+          edit({ files: files.filter((_, index) => i !== index), fileError: "" });
         }} />
         {fileError && <div role="alert" className="notice error"><span>{fileError}</span>
-          <Button variant="ghost" type="button" onClick={() => setFileError("")}>Dismiss</Button></div>}
+          <Button variant="ghost" type="button" onClick={() => edit({ fileError: "" })}>Dismiss file error</Button></div>}
         {briefError && <p role="alert" className="notice error">{briefError}</p>}
         {briefNotice && <Loading>{briefNotice}</Loading>}
         {suggestion !== null && <div className="brief-suggestion">
-          <Label>Suggested brief<Textarea rows={4} value={suggestion} onChange={(event) => setSuggestion(event.target.value)} /></Label>
+          <Label>Suggested brief<Textarea rows={4} value={suggestion} onChange={(event) => edit({ suggestion: event.target.value })} /></Label>
           <div className="suggestion-actions">
             <Button variant="ghost" type="button" onClick={() => finishSuggestion(false)}>Dismiss</Button>
             <Button variant="outline" type="button" disabled={!suggestion.trim()} onClick={() => finishSuggestion(true)}>Use suggestion</Button>
@@ -212,8 +213,8 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
         </div>}
         <div className="composer-tools">
           <AttachmentButton add={addFiles} busy={formBusy} />
-          <Button variant="ghost" type="button" disabled={formBusy || !prompt.trim() || !advisorName || suggestion !== null}
-            onClick={() => runBriefTask(async () => setSuggestion(await api("/advice", { profile: advisorName, path, prompt, attachments: await encodeAttachments(files) })), "Improving brief…")}>
+          <Button variant="ghost" type="button" disabled={formBusy || !!fileError || !prompt.trim() || !advisorName || suggestion !== null}
+            onClick={() => runBriefTask(async () => edit({ suggestion: await api("/advice", { profile: advisorName, path, prompt, attachments: await encodeAttachments(files) }) }), "Improving brief…")}>
             <Sparkles aria-hidden="true"/>Improve brief
           </Button>
           {original && <Button variant="ghost" type="button" onClick={() => setModal("original")}><History aria-hidden="true"/>Original brief</Button>}
@@ -236,7 +237,7 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
         </div>
         {followup && <div className="project-picker">
           <Label htmlFor="target-branch"><GitBranch aria-hidden="true"/>Target branch</Label>
-          <Input id="target-branch" value={target} onChange={event => setTarget(event.target.value)} placeholder="Current branch" />
+          <Input id="target-branch" value={target} onChange={event => edit({ target: event.target.value })} placeholder="Current branch" />
         </div>}
         {names.length ? <Button variant="ghost" type="button" className="team-control" onClick={() => setModal("team")}
           aria-label="Team" aria-describedby="team-summary" aria-haspopup="dialog">
@@ -254,11 +255,12 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
       </div>
       {!!names.length && !selectedWorkers.length && <p>Open Team and add a worker to start this run.</p>}
       {!validLimit && modal !== "team" && <p role="alert">In Team, set the subagent limit to at least 1.</p>}
+      {tokenError && modal !== "advanced" && <p role="alert">Correct the token target in Advanced settings.</p>}
       {report && !report.git && <p role="alert">Git is required. <Button variant="outline" type="button" onClick={onSetup}>Agent setup</Button></p>}
     </form>
     {(["team","model","add-agent"].includes(modal)) && <Dialog title="Team" onClose={() => { if (modal === "team") setModal(""); }}>
       <div className="roles">
-        <div><Label>Coordinator<NativeSelect aria-label="Coordinator" required title={label(selectedCoordinator)} value={selectedCoordinator} onChange={(event) => setCoordinator(event.target.value)}>
+        <div><Label>Coordinator<NativeSelect aria-label="Coordinator" required title={label(selectedCoordinator)} value={selectedCoordinator} onChange={(event) => edit({ coordinator: event.target.value })}>
           {names.map((name) => <NativeSelectOption key={name} value={name}>{label(name)}</NativeSelectOption>)}</NativeSelect></Label>
           <Button variant="outline" type="button" className="model-link text-button" onClick={() => { setModal("model",selectedCoordinator); }}>
             {[profile?.model || profile?.detected?.label || "Agent default", profile?.effort || profile?.detected?.effort].filter(Boolean).join(" · ")} · Model settings
@@ -271,60 +273,64 @@ export function Brief({ setup, report, checking, checkError, cwd, followup, impl
             return <li key={slot.key}><div className="worker-pool-heading"><div><strong>{index+1}. {label(slot.profile)}</strong>
               <small>{model} · {effort}</small></div><div className="actions">
               <Button variant="outline" aria-label={`Settings for worker ${index+1}`} onClick={() => setModal("model",slot.profile,String(slot.key))}>Settings</Button>
-              <Button variant="ghost" aria-label={`Remove worker ${index+1}`} onClick={() => setWorkers(selectedWorkers.filter(w => w.key !== slot.key))}>Remove</Button></div></div>
+              <Button variant="ghost" aria-label={`Remove worker ${index+1}`} onClick={() => edit({ workers: selectedWorkers.filter(w => w.key !== slot.key) })}>Remove</Button></div></div>
             </li>;
           })}</ol>
           {!selectedWorkers.length && <p>Add a worker to start this run.</p>}
         </fieldset>
       </div>
       <fieldset className="subagent-settings"><legend>Delegation</legend>
-        <Label className="checkbox"><Checkbox checked={allowChildren} onCheckedChange={setAllowChildren} />Allow subagents</Label>
-        {allowChildren && <><Label className="checkbox"><Checkbox checked={unlimited} onCheckedChange={setUnlimited} />Unlimited subagents</Label>
-          {!unlimited && <Label>Concurrent subagents<Input type="number" min="1" max="4294967295" value={limit} aria-invalid={!validLimit} onChange={e => setLimit(e.target.value)} /></Label>}
+        <Label className="checkbox"><Checkbox checked={allowChildren} onCheckedChange={allowChildren => edit({ allowChildren })} />Allow subagents</Label>
+        {allowChildren && <><Label className="checkbox"><Checkbox checked={unlimited} onCheckedChange={unlimited => edit({ unlimited })} />Unlimited subagents</Label>
+          {!unlimited && <Label>Concurrent subagents<Input type="number" min="1" max="4294967295" value={limit} aria-invalid={!validLimit} onChange={e => edit({ limit: e.target.value })} /></Label>}
           {!validLimit && <p role="alert">Enter a whole number of 1 or more.</p>}</>}
       </fieldset>
       <div className="dialog-footer"><Button variant="outline" type="button" disabled={!validLimit || !selectedWorkers.length} onClick={() => setModal("")}>Done</Button></div>
       {modal === "add-agent" && <AddAgent api={api} names={names} profiles={setup.profiles} onClose={() => setModal("team")}
-        onAdd={slot => setWorkers([...selectedWorkers,{...slot,key:crypto.randomUUID()}])}/>}
+        onAdd={slot => edit({ workers: [...selectedWorkers,{...slot,key:crypto.randomUUID()}] })}/>}
       {modal === "model" && <ModelSettings api={api} key={editingSlot?.key ?? "coordinator"} name={modelName}
         runLabel={editingSlot ? `worker ${selectedWorkers.indexOf(editingSlot)+1} · ${label(modelName)}` : `coordinator · ${label(modelName)}`}
         profile={editingSlot ? {...setup.profiles[modelName],...editingSlot} : profile}
         save={({model,effort}) => editingSlot ? updateWorker(editingSlot.key,{model,effort}) :
-          setCoordinatorModels(current => ({...current,[modelName]:{model,effort}}))}
+          edit({ coordinatorModels: {...coordinatorModels,[modelName]:{model,effort}} })}
         onClose={() => setModal("team")} />}
     </Dialog>}
     {modal === "advanced" && <Dialog className="advanced-sheet" title="Advanced settings" onClose={() => { if (!picking) setModal(""); }}>
       <div className="options brief-options">
         <Label>Delivery<NativeSelect value={delivery} onChange={(event) => {
-          setDelivery(event.target.value);
+          edit({ delivery: event.target.value });
           if (event.target.value === "deploy" && destinations === null && !loadingDestinations) loadDestinations();
         }}><NativeSelectOption value="auto">Auto-land</NativeSelectOption><NativeSelectOption value="review">Review before landing</NativeSelectOption><NativeSelectOption value="deploy">Auto-land and deploy</NativeSelectOption></NativeSelect></Label>
-        <Label>Worker routing<NativeSelect value={routing} disabled={selectedWorkers.length < 2} onChange={(event) => setRouting(event.target.value)}>
+        <Label>Worker routing<NativeSelect value={routing} disabled={selectedWorkers.length < 2} onChange={(event) => edit({ routing: event.target.value })}>
           <NativeSelectOption value="manual">Let the coordinator choose</NativeSelectOption><NativeSelectOption value="balanced">Balance score and cost</NativeSelectOption>
           <NativeSelectOption value="quality">Highest benchmark score</NativeSelectOption><NativeSelectOption value="economy">Favor lower cost</NativeSelectOption>
         </NativeSelect></Label>
         {delivery === "deploy" && <div className="destination-field">
-          <Label>Destination<NativeSelect value={destination} disabled={loadingDestinations} onChange={(event) => setDestination(event.target.value)}>
+          <Label>Destination<NativeSelect value={destination} disabled={loadingDestinations} onChange={(event) => edit({ destination: event.target.value })}>
             <NativeSelectOption value="">Choose a deployment destination</NativeSelectOption>{destinations?.map((name) => <NativeSelectOption key={name}>{name}</NativeSelectOption>)}</NativeSelect></Label>
           {loadingDestinations ? <Loading>Loading destinations…</Loading> : destinationError || !destinations?.length ?
             <><p role={destinationError ? "alert" : undefined}>{destinationError || <>Add a deployment destination to <code>destinations.json</code>, then reload the list.</>}</p>
               <Button variant="outline" type="button" onClick={loadDestinations}>Reload destinations</Button></> :
             <p>After checks pass, Pantheon can merge the commit and deploy it here automatically.</p>}
         </div>}
-        <Label>Advisor<NativeSelect aria-label="Advisor" value={names.includes(advisor) ? advisor : ""} onChange={(event) => setAdvisor(event.target.value)}><NativeSelectOption value="">Use coordinator</NativeSelectOption>{names.map((name) => <NativeSelectOption key={name} value={name}>{label(name)}</NativeSelectOption>)}</NativeSelect></Label>
-        <Label>Token target<Input type="number" min="0" step="1" value={tokens} onChange={(event) => setTokens(event.target.value)} placeholder="Optional" /></Label>
-        {!followup && <Label>Target branch<Input value={target} onChange={(event) => setTarget(event.target.value)} placeholder="Current branch" /></Label>}
+        <Label>Advisor<NativeSelect aria-label="Advisor" value={names.includes(advisor) ? advisor : ""} onChange={(event) => edit({ advisor: event.target.value })}><NativeSelectOption value="">Use coordinator</NativeSelectOption>{names.map((name) => <NativeSelectOption key={name} value={name}>{label(name)}</NativeSelectOption>)}</NativeSelect></Label>
+        <div><Label>Token target<Input inputMode="numeric" value={tokens} placeholder="Optional"
+          aria-invalid={!!tokenError} aria-describedby={tokenError ? "token-target-error" : undefined}
+          onChange={event => edit({ tokens: event.target.value })} /></Label>
+          {tokenError && <p id="token-target-error" role="alert">{tokenError}</p>}
+        </div>
+        {!followup && <Label>Target branch<Input value={target} onChange={(event) => edit({ target: event.target.value })} placeholder="Current branch" /></Label>}
         <div className="file-field"><span>Files to import at the start</span>
           <Button variant="outline" type="button" disabled={!path.trim() || picking} onClick={pickImports}>{picking ? "Choosing files…" : initialFiles.length ? "Add more files…" : "Choose files…"}</Button>
-          <FileList names={initialFiles} remove={i => setInitialFiles(current => current.filter((_, index) => i !== index))} />
+          <FileList names={initialFiles} disabled={picking} remove={i => edit({ initialFiles: initialFiles.filter((_, index) => i !== index) })} />
           {importError && <p role="alert" className="notice error">{importError}</p>}
         </div>
-        <Label className="checkbox"><Checkbox checked={compare} onCheckedChange={setCompare} />Compare approaches against a baseline</Label>
+        <Label className="checkbox"><Checkbox checked={compare} onCheckedChange={compare => edit({ compare })} />Compare approaches against a baseline</Label>
       </div>
-      <div className="dialog-footer"><Button variant="default" className="primary" disabled={picking} onClick={() => setModal("")}>Done</Button></div>
+      <div className="dialog-footer"><Button variant="default" className="primary" disabled={picking || !!tokenError} onClick={() => setModal("")}>Done</Button></div>
     </Dialog>}
     {modal === "original" && original && <Dialog title="Original brief" onClose={() => setModal("")}>
-      <p className="original-brief">{original}</p><Button variant="outline" onClick={() => { setPrompt(original); setOriginal(""); setModal(""); }}>Restore original</Button>
+      <p className="original-brief">{original}</p><Button variant="outline" onClick={() => { edit({ prompt: original, original: "" }); setModal(""); }}>Restore original</Button>
     </Dialog>}
   </section>;
 }

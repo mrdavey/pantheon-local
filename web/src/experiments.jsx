@@ -12,11 +12,13 @@ import { NativeSelect } from "./components/ui/native-select";
 import { NativeSelectOption } from "./components/ui/native-select";
 import { Label } from "./components/ui/label";
 import { Checkbox } from "./components/ui/checkbox";
-import { ImplementationLink, ImplementationDetails, ExperimentHelp, implementationLabel } from "./implementation.jsx";
+import { DeliveryAction, ImplementationLink, ImplementationDetails, ExperimentHelp, implementationLabel } from "./implementation.jsx";
 import { Fields } from "./evidence.jsx";
 import { Markdown } from "./markdown.jsx";
-import { Dialog } from "./dialog.jsx";
-import { runTitle, activeInboxItem, inboxItems, canRetryMilestone, retryTokens, suiteInUse } from "./run-summary.js";
+import { ConfirmAction, Dialog } from "./dialog.jsx";
+import { runTitle, activeInboxItem, inboxItems, suiteInUse, canPauseRelease } from "./run-summary.js";
+import { MilestoneRetry } from "./milestone-retry";
+import { messageLimitError } from "./conversation";
 import React, { useEffect, useState } from "react";
 import { RecipeEditor, branchName } from "./review.jsx";
 
@@ -51,6 +53,8 @@ export function Inbox({ runs, act, open, busy }) {
 
 function InboxItem({ run, issue, type, act, open, busy }) {
   const [answer, setAnswer] = useState("");
+  const limitError = messageLimitError(answer);
+  const errorId = React.useId();
   const resolved = type === "question" && issue.state !== "open";
   const host = type === "question" && issue.source === "host-verification" && issue.scope;
   const dismiss = <Button variant="outline" type="button" disabled={busy} onClick={() => act(run, {
@@ -67,18 +71,22 @@ function InboxItem({ run, issue, type, act, open, busy }) {
         <Button variant="outline" disabled={busy} onClick={() => act(run, {kind:"answer-inbox", task:issue.id, text:"Decline"})}>Decline</Button>
       </div> : resolved ? <Markdown>{issue.answer || issue.state}</Markdown> : <form onSubmit={async event => {
         event.preventDefault();
-        if (await act(run, {kind: "answer-inbox", task: issue.id, text: answer})) setAnswer("");
+        if (!limitError && answer.trim() && !busy && await act(run, {kind: "answer-inbox", task: issue.id, text: answer})) setAnswer("");
       }}>
         <QuestionChoices choices={issue.choices} onChoose={setAnswer} />
-        <Label>Answer<Textarea required value={answer} onChange={event => setAnswer(event.target.value)} /></Label>
+        <Label>Answer<Textarea required value={answer} onChange={event => setAnswer(event.target.value)}
+          aria-invalid={!!limitError} aria-describedby={limitError ? errorId : undefined}/></Label>
+        {limitError && <p id={errorId} className="notice error" role="alert">{limitError}</p>}
         {issue.tasks?.length > 0 && <p>Milestones waiting for an answer · {issue.tasks.join(", ")}</p>}
         {issue.blocking && <p className="muted">Answer to unblock the run.</p>}
-        <div className="actions"><Button variant="default" className="primary" disabled={busy || !answer.trim()}>Send answer</Button>{dismiss}</div>
+        <div className="actions"><Button variant="default" className="primary" disabled={busy || !answer.trim() || !!limitError}>Send answer</Button>{dismiss}</div>
       </form>}
     </> : <>
       <h2>{issue.title || issue.id}</h2><p>Blocked · {issue.worker}</p>
       {issue.finding && <Markdown>{issue.finding}</Markdown>}
-      <div className="actions">{canRetryMilestone(run, issue) && <Button variant="outline" disabled={busy} onClick={() => act(run, { kind: "resume", task: issue.id, tokens: retryTokens(run) })}>Retry milestone</Button>}{dismiss}</div>
+      <div className="actions">
+        <MilestoneRetry run={run} task={issue} busy={busy} act={(body, onError) => act(run, body, onError)}/>{dismiss}
+      </div>
     </>}
   </article>;
 }
@@ -239,20 +247,60 @@ function ProjectRecords({ kind, run, api, openRun, onClose }) {
   </Dialog>;
 }
 
+function SelectionControls({ run, act, busy, candidates, selected, winner, children }) {
+  const [choice, setChoice] = useState("");
+  const [target, setTarget] = useState("");
+  const eligible = candidates.filter(c => !c.baseline && c.state === "passed" && c.eligible !== false);
+  const pending = eligible.find(c => c.id === choice && c.id !== selected?.candidate);
+  const manual = !run.input.delivery || run.input.delivery === "review" || run.held || !run.repo.Target;
+  const canLand = !pending && manual && winner?.eligible && !winner.baseline &&
+    ["selected", "recommended"].includes(selected?.state);
+  const blocked = run.suite_proposal || (run.inbox || []).some(q => q.state === "open" && q.blocking &&
+    (!q.tasks?.length || q.tasks.some(task => winner?.tasks?.includes(task))));
+  return <div className="selection-controls">
+    <Label>Selected implementation<NativeSelect value={pending?.id || selected?.candidate || ""} disabled={busy}
+      onChange={event => setChoice(event.target.value)}>
+      <NativeSelectOption value="" disabled>Choose an implementation</NativeSelectOption>
+      {eligible.map(c => <NativeSelectOption key={c.id} value={c.id}>{title(c)}</NativeSelectOption>)}
+    </NativeSelect></Label>
+    {pending ? <>
+      <DeliveryAction {...{run, act}} candidate={pending} command={{kind:"select",candidate:pending.id}} disabled={busy}>
+        Select implementation
+      </DeliveryAction>
+      <Button variant="ghost" disabled={busy} onClick={() => setChoice("")}>Cancel selection</Button>
+    </> : <>
+      {canLand && <>
+        {!run.repo.Target && <Label>Target branch<Input value={target} onChange={event => setTarget(event.target.value)} /></Label>}
+        <DeliveryAction {...{run, act}} candidate={winner} command={{kind:"land",candidate:winner.id,text:target}}
+          disabled={busy || !!blocked || (!run.repo.Target && !target.trim())}>
+          {run.repo.Target ? `Land selected on ${branchName(run.repo.Target)}` : "Land selected implementation"}
+        </DeliveryAction>
+      </>}
+      {!(selected?.state === "baseline" && selected.override) && <Button variant="outline" disabled={busy} onClick={() => act({ kind: "keep-baseline" })}>Keep current version</Button>}
+      {children}
+    </>}
+  </div>;
+}
+
 export function Experiment({ active, run, act, perform, api, busy, openRun, explain }) {
   const [base, setBase] = useState("");
   const [donors, setDonors] = useState([]);
   const [goal, setGoal] = useState("");
   const [mode, setMode] = useState("");
   const [feedback, setFeedback] = useState("");
+  const [sendingFeedback, setSendingFeedback] = useState(false);
   const [rollout, setRollout] = useState(false);
-  const [target, setTarget] = useState("");
+  const [detailError, setDetailError] = useState("");
+  const feedbackError = messageLimitError(feedback);
+  const goalError = messageLimitError(goal);
   const route = useRoute();
   const detail = active ? route.detail : "";
+  useEffect(() => { setDetailError(""); }, [detail]);
   const setDetail = detail => changeRoute({detail});
   async function saveDetail(command, onSaved) {
     const stillHere = captureRoute();
-    const saved = await act(command);
+    setDetailError("");
+    const saved = await act(command, setDetailError);
     if (saved && stillHere()) {
       onSaved?.();
       setDetail("");
@@ -270,7 +318,8 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
   const policies = [...new Set(period.map((c) => c.policy || 0))].sort((a, b) => a - b);
   const latestPolicy = policies.includes(policy) && policy !== null ? policy : policies.at(-1) ?? (visibleRound === (run.round || 1) ? run.policy || 0 : 0);
   const candidates = period.filter((c) => (c.policy || 0) === latestPolicy);
-  const votes = (run.preferences || []).filter((p) => typeof p.agreement === "boolean" && p.round === visibleRound);
+  const ballots = (run.preferences || []).filter(p => (p.round || 1) === visibleRound && (p.policy || 0) === latestPolicy);
+  const votes = ballots.filter(p => typeof p.agreement === "boolean");
   const implemented = all.filter((c) => c.commit && !c.baseline);
   const current = candidates.filter((c) => c.commit && !c.baseline);
   const previewable = current.filter((c) => (c.round ? c.preview : run.input.recipe.preview)?.length);
@@ -279,9 +328,7 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
   const selected = isCurrent ? run.selection : run.past_selections?.findLast(matchesView);
   const winner = selected?.state === "baseline" ? candidates.findLast((c) => c.baseline) :
     candidates.find((c) => c.id === (selected?.candidate || selected?.recommended));
-  const canDecide = isCurrent && run.state === "review" && !run.combination;
-  const landingBlocked = (run.inbox || []).some((q) => q.state === "open" && q.blocking &&
-    (!q.tasks?.length || q.tasks.some((task) => winner?.tasks?.includes(task))));
+  const canDecide = isCurrent && run.state === "review" && !run.combination && !run.landing;
   const rule = run.policies?.find((entry) => entry.revision === latestPolicy)?.rule ||
     (latestPolicy === run.policy ? run.input.recipe.rule : null);
   const evalRunning = suiteInUse(run);
@@ -292,6 +339,11 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
   const headline = winner && title(winner);
   const inspectedCandidate = all.find(c => c.id === inspected);
   const visibleCandidates = candidates.filter(c => c.state !== "superseded");
+  const automation = active && isCurrent && !run.landing && run.state !== "landed" &&
+    ["auto", "deploy"].includes(run.input.delivery) && (
+      run.held ? <DeliveryAction {...{run, act}} candidate={winner} command={{kind:"unhold"}} disabled={busy || !!run.combination}>Resume auto-land</DeliveryAction>
+        : <Button variant="outline" disabled={busy || !!run.combination} onClick={() => act({kind:"hold"})}>Hold auto-land</Button>
+    );
   return <section className="experiment">
     <h2 className="visually-hidden">Experiment</h2>
     {isCurrent && run.round_goal && <div className="round-goal"><Markdown>{run.round_goal}</Markdown></div>}
@@ -312,24 +364,13 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
       {policies.length > 1 ? <Label>Suite revision<NativeSelect value={latestPolicy} onChange={(event) => { changeRoute({policy:event.target.value,candidate:null}); setMode(""); }}>
         {policies.map((entry) => <NativeSelectOption key={entry}>{entry}</NativeSelectOption>)}</NativeSelect></Label> :
         run.policies?.length > 1 && <p>Suite revision {latestPolicy}</p>}
-      {canDecide && <Label>Selected implementation<NativeSelect value={selected?.candidate || ""} disabled={busy} onChange={e => act({kind:"select",candidate:e.target.value})}>
-        <NativeSelectOption value="" disabled>Choose an implementation</NativeSelectOption>
-        {candidates.filter(c => !c.baseline && c.state === "passed" && c.eligible !== false).map(c => <NativeSelectOption key={c.id} value={c.id}>{title(c)}</NativeSelectOption>)}
-      </NativeSelect></Label>}
+      {active && canDecide && <SelectionControls
+        key={JSON.stringify([visibleRound, latestPolicy, selected?.state, selected?.candidate])}
+        {...{run, act, busy, candidates, selected, winner}}>{automation}</SelectionControls>}
       <Charts {...{ run, rule }} candidates={visibleCandidates} policy={latestPolicy} />
       {inspectedCandidate && <ImplementationDetails candidate={inspectedCandidate} {...{run, rule, explain}} onClose={() => setInspected("")} />}
     </> : <p>No results yet for this round and set of checks.</p>}
-    <div className="actions">
-      {canDecide && <Button variant="outline" disabled={busy} onClick={() => act({ kind: "keep-baseline" })}>Keep current version</Button>}
-      {canDecide && winner?.eligible && !winner.baseline && ["selected", "recommended"].includes(selected?.state) && (!run.input.delivery || run.input.delivery === "review" || run.held || !run.repo.Target) &&
-        <>{!run.repo.Target && <Label>Target branch<Input value={target} onChange={(event) => setTarget(event.target.value)} /></Label>}
-          <Button variant="default" className="primary" disabled={busy || landingBlocked || (!run.repo.Target && !target.trim())}
-            onClick={() => act({ kind: "land", candidate: winner.id, text: target })}>
-            {run.repo.Target ? `Land selected on ${branchName(run.repo.Target)}` : "Land selected implementation"}
-          </Button></>}
-      {run.state !== "landed" && run.input.delivery && run.input.delivery !== "review" &&
-        <Button variant="outline" disabled={busy || !!run.combination} onClick={() => act({ kind: run.held ? "unhold" : "hold" })}>{run.held ? "Resume auto-land" : "Hold auto-land"}</Button>}
-    </div>
+    {automation && (!canDecide || !candidates.length) && <div className="actions">{automation}</div>}
     <div className="experiment-next"><header className="experiment-next-heading"><h3>Next steps</h3><ExperimentHelp /></header><div className="actions">
       <Button variant="outline" onClick={() => setDetail("feedback")}>Give feedback</Button>
       {isCurrent && implemented.length > 1 && (canDecide || run.state === "landed") &&
@@ -342,14 +383,18 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
         <Button variant="outline" aria-expanded={mode === "next"} disabled={busy} onClick={() => { setMode(mode === "next" ? "" : "next"); setGoal(""); }}>Start another round</Button>}
     </div></div>
     {canDecide && run.input.recipe.rubric && <p>Review criteria · {run.input.recipe.rubric}</p>}
-    {mode === "next" && <form className="answer" onSubmit={(event) => {
-      event.preventDefault(); act({ kind: "new-round", text: goal }).then((ok) => { if (ok) setMode(""); });
-    }}>
-      <Label>What should the team test next?<Textarea required value={goal} onChange={(event) => setGoal(event.target.value)} /></Label>
-      <Button variant="default" className="primary" disabled={busy || !goal.trim()}>Start round</Button>
-    </form>}
-    {mode === "combine" || mode === "blind" ? <form className="answer" onSubmit={(event) => {
+    {isCurrent && mode === "next" && <form className="answer" onSubmit={(event) => {
       event.preventDefault();
+      if (!goalError && !busy && goal.trim()) act({ kind: "new-round", text: goal.trim() }).then((ok) => { if (ok) setMode(""); });
+    }}>
+      <Label>What should the team test next?<Textarea required value={goal} onChange={(event) => setGoal(event.target.value)}
+        aria-invalid={!!goalError} aria-describedby={goalError ? "goal-error" : undefined}/></Label>
+      {goalError && <p className="notice error" id="goal-error" role="alert">{goalError}</p>}
+      <Button variant="default" className="primary" disabled={busy || !goal.trim() || !!goalError}>Start round</Button>
+    </form>}
+    {isCurrent && (mode === "combine" || mode === "blind") ? <form className="answer" onSubmit={(event) => {
+      event.preventDefault();
+      if (busy || (mode === "combine" && (!goal.trim() || goalError))) return;
       act({ kind: mode === "combine" ? "combine" : "blind-review", candidate: base, donors, text: goal }).then((ok) => { if (ok) setMode(""); });
     }}>
       <Label>Start from<NativeSelect required value={base} disabled={run.state === "landed"} onChange={(event) => {
@@ -360,17 +405,19 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
           <Input type={mode === "combine" ? "checkbox" : "radio"} name="donors" checked={donors.includes(c.id)} onChange={(event) =>
             setDonors(mode === "blind" ? [c.id] : event.target.checked ? [...donors, c.id] : donors.filter((id) => id !== c.id))} />{title(c)}</Label>)}
       </fieldset>
-      {mode === "combine" && <Label>What should the coordinator keep or change?<Textarea required value={goal} onChange={(event) => setGoal(event.target.value)} /></Label>}
-      <Button variant="default" className="primary" disabled={busy || !base || !donors.length || mode === "combine" && !goal.trim()}>{mode === "combine" ? "Build combination" : "Start review"}</Button>
+      {mode === "combine" && <><Label>What should the coordinator keep or change?<Textarea required value={goal} onChange={(event) => setGoal(event.target.value)}
+        aria-invalid={!!goalError} aria-describedby={goalError ? "goal-error" : undefined}/></Label>
+        {goalError && <p className="notice error" id="goal-error" role="alert">{goalError}</p>}</>}
+      <Button variant="default" className="primary" disabled={busy || !base || !donors.length || mode === "combine" && (!goal.trim() || !!goalError)}>{mode === "combine" ? "Build combination" : "Start review"}</Button>
       <Button variant="outline" type="button" onClick={() => setMode("")}>Cancel</Button>
     </form> : null}
     {candidates.length > 0 &&
       <div><Cases key={candidates.map((c) => c.id + c.evidence).join(":")} {...{ run, candidates, api, perform }} /></div>}
     {votes.length > 0 && <p>{votes.filter((p) => p.agreement).length} of {votes.length} blind preferences agreed with the measured recommendation.</p>}
-    {(run.preferences || []).map((p) => <article className="row" key={p.id}>
+    {ballots.map((p) => <article className="row" key={p.id}>
       <h3>Blind review</h3><p>{p.rubric}</p>
       {p.choice ? <p>{p.choice === "tie" || p.choice === "skip" ? p.choice : title(all.find((c) => c.id === p[p.choice])) + " preferred"}</p> :
-        <><div className="actions">{["a", "b"].map((side) => {
+        !isCurrent ? <p>Review closed without a vote.</p> : <><div className="actions">{["a", "b"].map((side) => {
           const key = p.id + side;
           return ab[key] ? <a key={side} href={ab[key]} target="_blank" rel="noreferrer">Open {side.toUpperCase()}</a> :
             <Button variant="outline" disabled={busy} key={side} onClick={() => perform(async () => {
@@ -387,6 +434,7 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
       <Button variant="outline" onClick={() => { setDetail("history"); }}>Project run history</Button>
     </div></Disclosure>
     {detail === "suite" && <Dialog title="Eval suite" onClose={() => setDetail("")}>
+      {detailError && <p className="notice error" role="alert">{detailError}</p>}
       {evalRunning && <p>Wait for the current evaluation to finish before saving changes.</p>}
       <RecipeEditor key={run.policy} recipe={run.suite_proposal || run.input.recipe || {}} label="Suite" submitLabel="Save suite"
         busy={busy || !canUpdateSuite}
@@ -396,12 +444,20 @@ export function Experiment({ active, run, act, perform, api, busy, openRun, expl
       <ProjectRecords key={detail} kind={detail} {...{run, api, openRun}} onClose={() => setDetail("")} />}
     {detail === "feedback" && <Dialog title="Give feedback" onClose={() => setDetail("")}><form className="experiment-feedback" onSubmit={(event) => {
       event.preventDefault();
-      saveDetail({ kind: "feedback", text: feedback, candidate: winner?.id, task: rollout ? "rollout" : "" }, () => setFeedback(""));
+      if (feedbackError || busy || !feedback.trim()) return;
+      setSendingFeedback(true);
+      saveDetail(
+        { kind: "feedback", text: feedback, candidate: winner?.id, task: rollout ? "rollout" : "" },
+        () => { setFeedback(""); setRollout(false); },
+      ).finally(() => setSendingFeedback(false));
     }}>
       <p>Describe a case the checks missed or a result you saw after rollout.</p>
-      <Label>Feedback for the coordinator<Textarea value={feedback} onChange={(event) => setFeedback(event.target.value)} /></Label>
-      <Label className="checkbox"><Checkbox checked={rollout} onCheckedChange={setRollout} />From a live rollout</Label>
-      <Button variant="outline" disabled={!feedback.trim() || busy}>Send feedback</Button>
+      <Label>Feedback for the coordinator<Textarea value={feedback} readOnly={sendingFeedback}
+        aria-invalid={!!feedbackError} aria-describedby={feedbackError || detailError ? "feedback-error" : undefined}
+        onChange={(event) => { setFeedback(event.target.value); setDetailError(""); }} /></Label>
+      {(feedbackError || detailError) && <p id="feedback-error" className="notice error" role="alert">{feedbackError || detailError}</p>}
+      <Label className="checkbox"><Checkbox disabled={sendingFeedback} checked={rollout} onCheckedChange={setRollout} />From a live rollout</Label>
+      <Button type="submit" disabled={!feedback.trim() || !!feedbackError || busy}>Send feedback</Button>
     </form></Dialog>}
   </section>;
 }
@@ -431,8 +487,14 @@ export function ReleaseList({ run, act, busy }) {
         {release.detail && <p>{release.detail}</p>}
         {release.at && <p>{when(release.at)}</p>}
         <div className="actions">
-          {["queued", "building", "built", "reading-baseline", "staged"].includes(release.state) &&
-            <Button variant="outline" disabled={busy} onClick={() => act({ kind: release.held ? "resume-release" : "hold-release", task: release.id })}>{release.held ? "Resume release" : "Hold release"}</Button>}
+          {canPauseRelease(release) && (release.held ?
+            <ConfirmAction key={release.commit} variant="outline" disabled={busy} trigger="Resume release…"
+              title={`Resume release to ${release.destination}?`} action="Resume release"
+              submit={onError => act({kind:"resume-release", task:release.id}, onError)}>
+              <p>Resuming allows Pantheon to deploy <code>{release.commit.slice(0, 10)}</code> to <strong>{release.destination}</strong>.</p>
+            </ConfirmAction> :
+            <Button variant="outline" disabled={busy} onClick={() => act({ kind:"hold-release", task:release.id })}>Hold release</Button>
+          )}
           {!running && ["queued", "built", "staged"].includes(release.state) &&
             <Button variant="outline" disabled={busy} onClick={() => act({ kind: "cancel-release", task: release.id })}>Cancel release</Button>}
           {release.state === "uncertain" && <Button variant="outline" disabled={busy} onClick={() => act({ kind: "reconcile-release", task: release.id })}>Check live state</Button>}

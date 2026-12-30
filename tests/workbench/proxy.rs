@@ -27,6 +27,7 @@ pub enum Once {
     DestinationsFailure,
     DestinationsSuccess,
     EvidenceFailure,
+    CommandFailure(&'static str),
     ProjectCasesFailure,
     MailFailure,
     SnapshotRace,
@@ -199,6 +200,7 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
                 }
                 Once::ProjectCasesFailure => path.ends_with("/cases"),
                 Once::EvidenceFailure => path.contains("/evidence/"),
+                Once::CommandFailure(kind) => parts.method == "POST" && cmd["kind"] == *kind,
                 Once::MailFailure => path.ends_with("/messages"),
                 Once::CombinationRace => parts.method == "POST" && cmd["kind"] == "combine",
                 Once::LostMessageResponse => {
@@ -233,6 +235,7 @@ async fn handle(st: Forward, request: Request) -> Result<Response> {
             | Once::RawLogFailure
             | Once::SnapshotFailure
             | Once::EvidenceFailure
+            | Once::CommandFailure(_)
             | Once::ProjectCasesFailure
             | Once::MailFailure
             | Once::RunReadFailure

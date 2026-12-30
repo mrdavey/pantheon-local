@@ -5,18 +5,27 @@ import { QuickSwitcher } from "./quick-switcher";
 import { Button } from "./components/ui/button";
 import { statusLabel } from "./status";
 
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+const initialAppearance = localStorage.getItem("pantheon-appearance") || "dark";
+
+function applyAppearance(appearance) {
+  const resolved = appearance === "system" ? (systemTheme.matches ? "dark" : "light") : appearance;
+  document.documentElement.dataset.appearance = resolved;
+  document.documentElement.classList.toggle("dark", resolved === "dark");
+}
+
+// Set the palette before the first render. WebKit can otherwise retain the
+// original dark background for the header after restoring a light session.
+applyAppearance(initialAppearance);
+
 export function WorkbenchHeader({ connected, ready, runs, current, views, openPage, showNew }) {
-  const [appearance, setAppearance] = useState(() => localStorage.getItem("pantheon-appearance") || "dark");
+  const [appearance, setAppearance] = useState(initialAppearance);
   useLayoutEffect(() => {
-    const media = matchMedia("(prefers-color-scheme: dark)");
-    function apply() {
-      const resolved = appearance === "system" ? (media.matches ? "dark" : "light") : appearance;
-      document.documentElement.dataset.appearance = resolved;
-      document.documentElement.classList.toggle("dark", resolved === "dark");
-    }
-    apply();
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
+    applyAppearance(appearance);
+    if (appearance !== "system") return;
+    const update = () => applyAppearance(appearance);
+    systemTheme.addEventListener("change", update);
+    return () => systemTheme.removeEventListener("change", update);
   }, [appearance]);
   const ThemeIcon = { light: Sun, dark: Moon, system: Monitor }[appearance] || Monitor;
   return (

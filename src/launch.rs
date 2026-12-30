@@ -166,19 +166,76 @@ fn frame(size: Size, link: &str, phase: f32, notices: &Notices, mode: Mode) -> V
         _ => "Keep this window open.",
     };
     if columns < 28 || rows < 7 {
-        place(1, short_link(link), "", true, Some(link));
-        if rows >= 3
-            && let Some((label, url)) = update
+        let origin = short_link(link);
+        let label = if origin.width() <= columns {
+            origin
+        } else if columns >= "Open workbench".len() {
+            "Open workbench"
+        } else {
+            "Open"
+        };
+        place(1, label, "\x1b[4;36m", true, Some(link));
+        let (actions, exit) = match mode {
+            Mode::Attached => ("Enter Open  Ctrl+C Close", "Ctrl+C Close"),
+            _ => ("Enter Open  Ctrl+C Stop", "Ctrl+C Stop"),
+        };
+        let full_controls = [actions];
+        let stacked_controls = ["Enter Open", exit];
+        let controls: &[&str] = if rows < 2 || columns < "Enter".len() {
+            &[]
+        } else if columns >= actions.len() {
+            &full_controls
+        } else if rows >= 3 && columns >= exit.len() {
+            &stacked_controls
+        } else if columns >= "Enter  Ctrl+C".len() {
+            &["Enter  Ctrl+C"]
+        } else if rows >= 3 && columns >= "Ctrl+C".len() {
+            &["Enter", "Ctrl+C"]
+        } else {
+            &["Enter"]
+        };
+        let mut row = 2;
+        let last = rows - controls.len();
+        if let Some(text) = message
+            && row <= last
         {
-            place(2, &label, "\x1b[1;33m", true, Some(url));
+            let text = if notices.browser_failed && text.width() > columns {
+                "Open failed"
+            } else {
+                text
+            };
+            place(row, text, "\x1b[33m", true, None);
+            row += 1;
         }
-        if rows >= 4
-            && let Some(text) = message
+        if let Some((label, url)) = update
+            && row <= last
         {
-            place(3, text, "", true, None);
+            let label = if label.width() > columns {
+                "Update"
+            } else {
+                &label
+            };
+            place(row, label, "\x1b[1;33m", true, Some(url));
+            row += 1;
         }
-        if rows >= 2 {
-            place(rows, reminder, "", true, None);
+        let status = notices.status.lines(columns);
+        for text in status
+            .iter()
+            .filter(|text| text.width() <= columns)
+            .take((last + 1).saturating_sub(row))
+        {
+            place(row, text, "", true, None);
+            row += 1;
+        }
+        let reminder = match mode {
+            Mode::Attached => "Keep service open.",
+            _ => "Keep window open.",
+        };
+        if row <= last && reminder.len() <= columns {
+            place(last, reminder, "", true, None);
+        }
+        for (index, keys) in controls.iter().enumerate() {
+            place(last + 1 + index, keys, "", true, None);
         }
         return lines;
     }
@@ -225,7 +282,7 @@ fn frame(size: Size, link: &str, phase: f32, notices: &Notices, mode: Mode) -> V
         place(row + 1, text, "\x1b[33m", true, None);
     }
     place(footer, reminder, "", true, None);
-    let hints = match (columns >= 43, mode) {
+    let hints = match (columns >= 44, mode) {
         (true, Mode::Attached) => ("  Open browser     ", "  Close view"),
         (true, _) => ("  Open browser     ", "  Stop service"),
         (false, Mode::Attached) => ("  Open    ", "  Close"),
@@ -490,12 +547,28 @@ pub async fn monitor<T>(
 mod tests {
     use super::*;
 
+    fn assert_frame_fits(lines: &[Line], size: Size) {
+        let Size { columns, rows } = size;
+        let mut occupied = std::collections::HashSet::new();
+        for line in lines {
+            assert!((1..=rows).contains(&line.row));
+            for col in line.column..line.column + line.text.width() {
+                assert!((1..=columns).contains(&col));
+                assert!(
+                    occupied.insert((line.row, col)),
+                    "overlap at {columns}×{rows}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn launch_layout_fits_without_wrapping_or_covering_controls() {
-        for columns in [28, 36, 45, 46, 50, 51, 80, 164] {
+        for columns in [28, 36, 43, 44, 45, 46, 50, 51, 80, 164] {
             for rows in [7, 12, 15, 16, 24, 26, 27, 54] {
+                let size = Size { columns, rows };
                 let lines = frame(
-                    Size { columns, rows },
+                    size,
                     "http://127.0.0.1:65535/#example",
                     1.5,
                     &Notices {
@@ -508,17 +581,7 @@ mod tests {
                     },
                     Mode::Owner,
                 );
-                let mut occupied = std::collections::HashSet::new();
-                for line in &lines {
-                    assert!((1..=rows).contains(&line.row));
-                    for col in line.column..line.column + line.text.width() {
-                        assert!((1..=columns).contains(&col));
-                        assert!(
-                            occupied.insert((line.row, col)),
-                            "overlap at {columns}×{rows}"
-                        );
-                    }
-                }
+                assert_frame_fits(&lines, size);
                 assert!(
                     lines
                         .iter()
@@ -538,6 +601,43 @@ mod tests {
                 }
                 assert!(lines.iter().any(|line| line.text.contains("Ctrl+C")));
             }
+        }
+    }
+
+    #[test]
+    fn compact_launcher_preserves_the_authenticated_link_and_controls() {
+        let link = "http://127.0.0.1:65535/#example";
+        let notices = Notices {
+            update: Some(serde_json::json!({"latest":"9.1.0","url":"https://example.com"})),
+            browser_failed: true,
+            status: Status::Ready(None),
+            ..Notices::default()
+        };
+        let size = Size {
+            columns: 20,
+            rows: 6,
+        };
+        let lines = frame(size, link, 0.0, &notices, Mode::Owner);
+        assert_frame_fits(&lines, size);
+        assert_eq!(lines[0].text, "Open workbench");
+        assert_eq!(lines[0].href.as_deref(), Some(link));
+        assert!(lines.iter().any(|line| line.text == "Open failed"));
+        assert!(lines.iter().any(|line| line.text == "No runs yet"));
+        assert!(lines.iter().any(|line| line.text == "Enter Open"));
+        assert_eq!(lines.last().unwrap().text, "Ctrl+C Stop");
+
+        for (columns, rows, mode, footer) in [
+            (26, 6, Mode::Attached, "Enter Open  Ctrl+C Close"),
+            (80, 2, Mode::Owner, "Enter Open  Ctrl+C Stop"),
+            (20, 2, Mode::Owner, "Enter  Ctrl+C"),
+            (10, 3, Mode::Owner, "Ctrl+C"),
+        ] {
+            let size = Size { columns, rows };
+            let lines = frame(size, link, 0.0, &notices, mode);
+            assert_frame_fits(&lines, size);
+            assert_eq!(lines[0].href.as_deref(), Some(link));
+            assert!(lines.iter().any(|line| line.text.contains("Enter")));
+            assert_eq!(lines.last().unwrap().text, footer);
         }
     }
 

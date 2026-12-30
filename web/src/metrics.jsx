@@ -226,6 +226,8 @@ export function SettledTokenDetails({ data }) {
   </Disclosure>;
 }
 
+const usageColumns = ["Agent", "Model", "Turns", "Tokens", "Est. USD"];
+
 function AgentUsageRow({ group }) {
   const { agent, model, turns, tokens, usd, missingCost, settled } = group;
   const label = `Settled tokens for ${agent} · ${model}`;
@@ -235,9 +237,9 @@ function AgentUsageRow({ group }) {
         <TableRow className="agent-usage-row">
           <TableCell><DisclosureTrigger aria-label={label}>{agent}</DisclosureTrigger></TableCell>
           <TableCell>{model}</TableCell>
-          <TableCell>{turns.size}</TableCell>
-          <TableCell>{format(tokens, "tokens")}</TableCell>
-          <TableCell>{format(usd, "usd")}{missingCost && usd != null && " (partial)"}</TableCell>
+          <TableCell data-label={usageColumns[2]}>{turns.size}</TableCell>
+          <TableCell data-label={usageColumns[3]}>{format(tokens, "tokens")}</TableCell>
+          <TableCell data-label={usageColumns[4]}>{format(usd, "usd")}{missingCost && usd != null && " (partial)"}</TableCell>
         </TableRow>
         <CollapsibleContent asChild>
           <TableRow>
@@ -545,6 +547,7 @@ export function Metrics({ run, api }) {
     () => summarize(turns, { agent, model, role }, window.start, window.end),
     [turns, agent, model, role, window],
   );
+  const shareNeedsBars = mode === "pie" && summary.groups.some(group => group[field] < 0);
   const legacyTotal =
     range === "all" &&
     !selection &&
@@ -559,7 +562,7 @@ export function Metrics({ run, api }) {
   return (
     <section className="run-metrics" aria-label="Run metrics">
       <header>
-
+        <h2 className="visually-hidden">Run metrics</h2>
         {(!terminal || paused) && (
           <Button variant="outline" size="sm" disabled={!data} onClick={() => setPaused(!paused)}>
             {paused ? <Play /> : <Pause />}
@@ -734,15 +737,16 @@ export function Metrics({ run, api }) {
                 </div>
               </Disclosure>
             )}
+            {shareNeedsBars && <p className="usage-note">Showing negative usage adjustments in stacked bars.</p>}
             {summary.events.some((e) => e[field] != null) ? (
-              mode === "pie" ? (
+              mode === "pie" && !shareNeedsBars ? (
                 <ShareChart groups={summary.groups} field={field} />
               ) : (
                 <UsageChart
                   selectRange={range => {setZoomOpen(true); setSelection(range);}}
                   events={summary.events}
                   field={field}
-                  mode={mode}
+                  mode={shareNeedsBars ? "interval" : mode}
                   start={window.start}
                   end={window.end}
                 />
@@ -771,13 +775,13 @@ export function Metrics({ run, api }) {
               </p>
             ))}
           </Disclosure>
-          <section>
+          <section className="agent-usage">
             <h3>Usage by agent and model</h3>
             <Table aria-label="Usage by agent and model">
               <TableHeader>
                 <TableRow>
-                  {["Agent", "Model", "Turns", "Tokens", "Est. USD"].map((k) => (
-                    <TableHead key={k}>{k}</TableHead>
+                  {usageColumns.map((k) => (
+                    <TableHead scope="col" key={k}>{k}</TableHead>
                   ))}
                 </TableRow>
               </TableHeader>

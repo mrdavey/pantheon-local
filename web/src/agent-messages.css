@@ -99,7 +99,7 @@
   .mail-message { padding: .55rem .6rem; }
 }
 
-.mail-layout { display:flex; gap:.4rem; margin-bottom:.8rem; }
+.mail-layout { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.8rem; }
 .mail-map { display:grid; gap:.6rem; padding:.8rem; border:1px solid var(--line); border-radius:var(--radius); background:var(--canvas); }
 .mail-edge { display:grid; grid-template-columns:minmax(0,1fr) minmax(3.5rem,.5fr) minmax(0,1fr); align-items:center; color:var(--ink); text-align:center; text-decoration:none; }
 .mail-edge > span:not(.mail-edge-line) { padding:.55rem; border:1px solid var(--line); border-radius:var(--radius); background:var(--paper); overflow-wrap:anywhere; }

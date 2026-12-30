@@ -31,7 +31,7 @@ Below the link, the terminal shows the run ID, status, number of agents working,
 ### Start a run
 
 1. Configure your agent in its CLI or Hermes Desktop. Open **Runs → + New run** (or **Runs** for your first run), describe the goal, and attach any reference files. A new team starts with one coordinator and three workers. To add a worker, open **Team → Add agent**, choose an agent profile and model settings, then select **Add worker**. Workers can share a profile and use different models.
-2. Confirm the project folder (it defaults to the folder where you ran `swarm open`), then select **Start run**. From the prompt, press **⌘ Enter** on macOS or **Ctrl Enter** on Linux to start a ready run.
+2. Confirm the project folder (it defaults to the folder where you ran `swarm open`). If you used **Improve brief**, edit the suggestion and select **Use suggestion**, or dismiss it to keep your original. Select **Start run**, or press **⌘ Enter** on macOS or **Ctrl Enter** on Linux from the prompt.
 3. Answer planning questions on **Dashboard** or **Milestones**. Workers start as soon as the plan is ready. Follow assignments in **Milestones → Map** and monitor usage in **Metrics**. Pantheon runs the coordinator’s acceptance checks automatically when the milestones finish. Passing work auto-lands when your target branch has clean tracked files and the merge can preserve local files unless you choose **Review before landing** in **Advanced settings**. After landing, Pantheon moves the run’s worker folder to Trash. [First run and troubleshooting](docs/getting-started.md)
 
 ### Find work
@@ -72,6 +72,8 @@ Open **Agent messages** to follow the team’s exchanges and see who received ea
 
 ### 4. Follow the work in Milestones → Map
 
+Use **Table** to sort by milestone number, owner, status or completion time. On a narrow screen, choose a field above the rows and use the arrow to reverse the order. The URL preserves your sort.
+
 Two workers can write the export and its documentation in parallel. The line from **Write the open quotes export** to **Record export timing** shows which task must finish first. Select a milestone to read the coordinator’s assignment explanation and inspect its activity or a worker name to highlight their assignments.
 
 ![Milestone map with an independent documentation task and a timing task connected to the export it depends on](docs/screenshots/milestone-map.png)
@@ -89,6 +91,8 @@ In **Metrics**, the steps in the chart show cumulative token use over the run. F
 ### 6. Review the landed implementation
 
 Under **Implementations**, the **Passed** and **Landed** badges show that the build passed its checks and reached the target branch. Open **View diff** to inspect the change, **View checks** to see what ran, or **View details** to browse the committed files.
+
+For a comparison awaiting your decision, choose an implementation in **Experiment** and review the action beside the picker. Changing the picker alone leaves the run unchanged. [Selection and deployment](docs/experiments.md#choose-and-refine)
 
 ![Quote export with three milestones combined into a landed implementation, alongside actions to inspect it or start a follow-up run](docs/screenshots/landed-implementation.png)
 

@@ -2,7 +2,7 @@ import { changeRoute } from "./navigation";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import React, { useState } from "react";
-import { Dialog } from "./dialog.jsx";
+import { ConfirmAction, Dialog } from "./dialog.jsx";
 import { branchName } from "./review";
 import { Markdown } from "./markdown.jsx";
 import { shortSummary } from "./run-summary.js";
@@ -27,6 +27,31 @@ export function implementationLabel(candidate) {
     return tasks.length ? taskName(tasks[0]) : "Implementation";
   }
   return shortSummary(candidate.name, 64);
+}
+
+// Selection can start automatic delivery. A held deployment also runs when
+// someone lands the implementation manually, or turns automation back on.
+export function DeliveryAction({ run, candidate, command, act, disabled, children }) {
+  const resume = command.kind === "unhold";
+  const automatic = !run.held && run.repo.Target && ["auto", "deploy"].includes(run.input.delivery);
+  const landing = command.kind === "land" || (command.kind === "select" && automatic);
+  const branch = branchName(run.repo.Target) || command.text?.trim();
+  const variant = resume ? "outline" : "default";
+  if (run.input.delivery === "deploy" && (landing || resume)) {
+    // A changed target or candidate requires a fresh confirmation.
+    const key = JSON.stringify([command, branch, run.input.destination, run.round, run.policy, candidate?.id, candidate?.commit]);
+    const identified = candidate && !candidate.baseline && (!resume || ["recommended", "selected"].includes(run.selection?.state));
+    const action = resume ? "Resume auto-deploy" : "Land and deploy";
+    return <ConfirmAction key={key} title={`Deploy to ${run.input.destination}?`} trigger={action + "…"}
+      {...{action, variant, disabled}} submit={onError => act(command, onError)}>
+      <p>{resume ? "Automatically land " : "Land "}
+        {identified ? <><strong>{implementationLabel(candidate)}</strong> <code>{candidate.commit?.slice(0, 10)}</code></> : "a passing selection"}
+        {branch && <> on <strong>{branch}</strong></>} and deploy it to <strong>{run.input.destination}</strong>.</p>
+    </ConfirmAction>;
+  }
+  return <Button variant={variant} disabled={disabled} onClick={() => act(command)}>
+    {command.kind === "select" && automatic ? `Select and land on ${branch}` : children}
+  </Button>;
 }
 
 export function ImplementationDetails({ candidate, run, rule, decision, onClose, explain }) {

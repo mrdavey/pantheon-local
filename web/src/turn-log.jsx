@@ -33,10 +33,12 @@ export function TurnLog({ api, path, running, view, child, onRead, unavailable =
   const [selected, setSelected] = useState(null);
   const [newest, setNewest] = useState(null);
   const before = trail.at(-1);
-  const following = running && before == null;
-  const watchFromHistory = running && before != null && selected != null;
+  const anchored = before != null || reading.current;
+  const following = running && !anchored;
+  const observeLatest = trail.length === 1 || selected != null;
   const current = page?.before === before ? page : null;
-  const newerAvailable = reading.current && newest?.before == null && newest?.end > current?.end;
+  const anchorEnd = trail[0] ?? current?.end;
+  const newerAvailable = current && anchored && newest?.end > anchorEnd;
 
   useEffect(() => {
     const clock = setInterval(() => setNow(Date.now()), 10000);
@@ -57,7 +59,7 @@ export function TurnLog({ api, path, running, view, child, onRead, unavailable =
         if (!data.unchanged) {
           known = data.entries.some(row => row.line != null && row.at == null) && running ? undefined : data.end;
           const next = {...data, before: cursor};
-          setNewest(next);
+          if (cursor == null) setNewest(next);
           if (cursor === before && (!reading.current || cursor != null)) setPage(next);
         } else if (cursor === before) {
           setPage(current => current && current.reasoning_tokens !== data.reasoning_tokens ?
@@ -66,17 +68,20 @@ export function TurnLog({ api, path, running, view, child, onRead, unavailable =
         setNow(Date.now());
         setError("");
       } catch (e) {
-        if (!controller.signal.aborted) setError(e.message);
+        if (controller.signal.aborted) return;
+        setError(e.message);
+        if (cursor != null) return;
       }
-      if ((following || watchFromHistory) && !controller.signal.aborted) {
+      if (observeLatest && !controller.signal.aborted) {
         if (cursor != null) known = undefined;
-        timer = setTimeout(() => read(null), 2000);
+        if (running) timer = setTimeout(() => read(null), 2000);
+        else if (cursor != null) void read(null);
       }
     }
     setError("");
     read(before);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [api, path, before, following, retry, running, view, child, watchFromHistory]);
+  }, [api, path, before, observeLatest, retry, running, view, child]);
 
   function navigate(next) {
     reading.current = false;
@@ -86,7 +91,7 @@ export function TurnLog({ api, path, running, view, child, onRead, unavailable =
   }
   function latest() {
     navigate([null]);
-    if (newest?.before == null && newest) setPage(newest);
+    if (newest) setPage(newest);
   }
   function anchor(event) {
     const row = event.target.closest("[data-record]");
@@ -112,12 +117,12 @@ export function TurnLog({ api, path, running, view, child, onRead, unavailable =
         <Button size="sm" variant="outline" disabled={trail.length < 2} onClick={() => navigate(trail.slice(0,-1))}><ChevronLeft/>Newer</Button>
         <Button size="sm" variant="outline" disabled={current?.older == null} onClick={older}>Older<ChevronRight/></Button>
       </div>
-      {running && <Button size="sm" variant="ghost" disabled={!current} onClick={following && !reading.current ? freeze : latest}>
-        {following && !reading.current ? <Pause/> : <Play/>}{following && !reading.current ? "Pause updates" : "Go live"}
+      {running && <Button size="sm" variant="ghost" disabled={!current} onClick={following ? freeze : latest}>
+        {following ? <Pause/> : <Play/>}{following ? "Pause updates" : "Go live"}
       </Button>}
     </nav>
     <div className="log-page-label" role="status">
-      <span>Page {trail.length} · Newest first{following ? " · Live" : ""}</span>
+      <span>Page {trail.length} · Newest first{running && current && !error && (following ? " · Live" : " · Paused")}</span>
       {(running || newerAvailable) && <Button size="sm" variant="outline" className="new-log-output"
         style={{visibility:newerAvailable ? "visible" : "hidden"}} onClick={latest}>Show newer output</Button>}
       {current?.reasoning_tokens != null && <span>{tokenFormat.format(current.reasoning_tokens)} reasoning tokens</span>}

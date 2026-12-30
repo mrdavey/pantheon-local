@@ -8,7 +8,7 @@ import { AttachmentButton, FileList, addAttachments, encodeAttachments } from ".
 import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Command } from "./evidence.jsx";
 import { Markdown } from "./markdown.jsx";
-import { shortSummary, suiteInUse } from "./run-summary.js";
+import { overTokenTarget, shortSummary, suiteInUse } from "./run-summary.js";
 import "./conversation.css";
 import { Loading, coordinatorStatus, pendingConversation, waitingForCoordinator } from "./status.jsx";
 
@@ -18,14 +18,31 @@ const readingPositions = new Map();
 const emptyDraft = { text: "", files: [] };
 const listeners = new Set();
 
+// The daemon limits the trimmed UTF-8 payload, not JavaScript code units.
+export function messageLimitError(text) {
+  return new TextEncoder().encode(text.trim()).length > 6000
+    ? "Shorten your message to 6,000 bytes or fewer." : "";
+}
+
+export function conversationUnavailable(run) {
+  if (run.conversation?.length >= 200) return "This conversation has reached its 200-message limit.";
+  if (run.state === "stopped") return "Resume the run to send a message.";
+  if (overTokenTarget(run)) return "The run reached its token target. Open Run settings to continue.";
+  return "";
+}
+
 // A response can arrive after leaving and reopening the same run.
 function subscribeDraft(notify) {
   listeners.add(notify);
   return () => listeners.delete(notify);
 }
-function saveDraft(runId, text, files) {
-  if (text || files.length) drafts.set(runId, { id: crypto.randomUUID(), text, files });
-  else drafts.delete(runId);
+function saveDraft(runId, text, files, fileError = "") {
+  if (text || files.length || fileError) {
+    // A rejected file or dismissed warning doesn't change the request payload.
+    const previous = drafts.get(runId);
+    const id = previous?.text === text && previous.files === files ? previous.id : crypto.randomUUID();
+    drafts.set(runId, { id, text, files, fileError });
+  } else drafts.delete(runId);
   for (const notify of listeners) notify();
 }
 export function forgetConversation(runId) {
@@ -37,12 +54,12 @@ export function forgetConversation(runId) {
 // Keep the same request ID for that draft until it succeeds or the inputs change.
 export function useMessageSender(act, kind, draftId) {
   const pending = useRef(null);
-  return async (text, files) => {
+  return async (text, files, onError) => {
     // The Add task dialog keeps its text locally. Chat owns a run-scoped draft.
     const id = draftId ?? (pending.current?.text === text ? pending.current.id : crypto.randomUUID());
     pending.current = { id, text };
     const attachments = files?.length ? await encodeAttachments(files) : undefined;
-    if (!await act({ kind, id, text, attachments })) return null;
+    if (!await act({ kind, id, text, attachments }, onError)) return null;
     pending.current = null;
     return id;
   };
@@ -127,8 +144,7 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
   const [dockOpen, setOpen] = useState(false);
   const open = expanded || dockOpen;
   const draft = useSyncExternalStore(subscribeDraft, () => drafts.get(run.id) || emptyDraft);
-  const { text, files } = draft;
-  const [fileError,setFileError] = useState("");
+  const { text, files, fileError } = draft;
   const activated = useRef(false);
   const [sendError, setSendError] = useState(false);
   const [sending, setSending] = useState(false);
@@ -150,11 +166,11 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
   const waiting = !!pending;
   const activeTurn = pending && run.turns?.findLast((turn) => turn.role === "chat" && turn.task === pending.id && turn.state === "running");
   const liveReply = useLiveReply(api, run.id, activeTurn?.id, open);
-  const paused = run.state === "stopped" || (run.input.token_target > 0 && run.tokens >= run.input.token_target);
-  const overLimit = new TextEncoder().encode(text.trim()).length > 6000;
-  const full = messages.length >= 200;
-  const available = !paused && !busy && !sending && !full;
-  const canSend = available && !overLimit && (!!text.trim() || files.length > 0) && !attachment;
+  const unavailable = conversationUnavailable(run);
+  const limitError = messageLimitError(text);
+  const limitId = useId();
+  const available = !unavailable && !busy && !sending;
+  const canSend = available && !limitError && !fileError && (!!text.trim() || files.length > 0) && !attachment;
 
   useEffect(() => {
     if (!chatRequest) return;
@@ -190,6 +206,29 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
     const log = history.current;
     log.scrollTop = readingPositions.get(run.id) ?? log.scrollHeight;
   }, [open, expanded, run.id, messages.length, waiting, liveReply, chatRequest]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const log = history.current;
+    const resize = new ResizeObserver(() => {
+      if (!readingPositions.has(run.id)) log.scrollTop = log.scrollHeight;
+    });
+    resize.observe(log);
+    return () => resize.disconnect();
+  }, [open, expanded, run.id]);
+
+  // When the keyboard or a short viewport pushes chat below the run header,
+  // reveal the composer without moving the reader inside the message history.
+  useLayoutEffect(() => {
+    if (!expanded) return;
+    const reveal = () => {
+      const target = focusedReply ? history.current : composer.current?.form;
+      target?.scrollIntoView({block:"nearest"});
+    };
+    reveal();
+    window.addEventListener("resize", reveal);
+    return () => window.removeEventListener("resize", reveal);
+  }, [expanded, focusedReply]);
 
   useLayoutEffect(() => {
     if (!focusedReply || !reply.current) return;
@@ -229,8 +268,8 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
     setOpen(false);
   }
 
-  function edit(value, nextFiles = files) {
-    saveDraft(run.id, value, nextFiles);
+  function edit(value, nextFiles = files, error = fileError) {
+    saveDraft(run.id, value, nextFiles, error);
     setSendError(false);
   }
 
@@ -242,20 +281,24 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
     let ok;
     try {
       ok = await sendMessage(text.trim() || "Review the attached files.", files);
-    } catch (error) { setFileError(error.message); }
+    } catch (error) {
+      const current = drafts.get(run.id);
+      if (current?.files === files) saveDraft(run.id, current.text, files, error.message);
+      setSending(false);
+      return;
+    }
     setSending(false);
     if (!ok) {
       setSendError(true);
       return;
     }
-    setFileError("");
     // Never clear a later edit. If it still includes the files we just sent,
     // remove only those files, leaving newly selected files intact.
     const current = drafts.get(run.id);
     if (current === draft) saveDraft(run.id, "", []);
     else if (files.length && current) {
       const remaining = current.files.filter(file => !files.includes(file));
-      if (remaining.length !== current.files.length) saveDraft(run.id, current.text, remaining);
+      if (remaining.length !== current.files.length) saveDraft(run.id, current.text, remaining, current.fileError);
     }
     composer.current?.focus({ preventScroll: true });
   }
@@ -264,7 +307,10 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
     {sending && <Loading top>Sending message…</Loading>}
     <div id={panelId} hidden={!open}>{open && <section role={expanded ? "region" : "dialog"} aria-label="Coordinator chat" className="chat-panel"
       onKeyDown={(event) => {
-        if (event.key === "Escape") { event.stopPropagation(); close(); }
+        if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented) {
+          event.stopPropagation();
+          close();
+        }
       }}>
       {!expanded && <header className="chat-header">
         <h2>Coordinator chat</h2>
@@ -304,15 +350,17 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
           {sendError && <Button variant="outline" type="button" disabled={!available} onClick={() => askAbout(attachment)}>Retry</Button>}
           {!sending && <Button variant="outline" type="button" aria-label="Cancel explanation" onClick={() => { setAttachment(null); setSendError(false); }}>×</Button>}
         </div>}
-        <FileList names={files.map(f=>f.name)} disabled={sending} remove={index=>edit(text, files.filter((_,i)=>i!==index))}/>
-        {fileError && <p role="alert">{fileError}</p>}
+        <FileList names={files.map(f=>f.name)} disabled={sending}
+          remove={index => edit(text, files.filter((_,i) => i !== index), "")}/>
+        {fileError && <div role="alert" className="chat-error"><span>{fileError}</span>
+          <Button variant="ghost" type="button" onClick={() => edit(text, files, "")}>Dismiss</Button></div>}
         {sending && <p role="status">Sending…</p>}
-        {paused && <p>Resume the run to send a message.</p>}
-        {full && <p>This conversation has reached its 200-message limit.</p>}
-        {overLimit && <p role="alert">Shorten your message to 6,000 bytes or fewer.</p>}
+        {unavailable && <p>{unavailable}</p>}
+        {limitError && <p id={limitId} className="chat-error" role="alert">{limitError}</p>}
         {sendError && <p className="chat-error" role="alert">Couldn’t send. Try again.</p>}
         <div>
           <Textarea ref={composer} aria-label="Message" placeholder="Message the coordinator…" rows={2}
+            aria-invalid={!!limitError} aria-describedby={limitError ? limitId : undefined}
             value={text} onChange={(event) => edit(event.target.value)} onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                 event.preventDefault();
@@ -320,9 +368,11 @@ export function Conversation({ run, act, busy, api, chatRequest, expanded, reply
               }
             }} />
           <div className="composer-actions">
-            {expanded && <><AttachmentButton menu busy={sending || paused} label="Chat attachments" add={picked=>{
-          try { edit(text, addAttachments(files,picked)); setFileError(""); } catch (error) {setFileError(error.message);}
-        }}/>
+            {expanded && <><AttachmentButton menu busy={sending || !!unavailable} label="Chat attachments" add={picked => {
+              if (!picked.length) return;
+              try { edit(text, addAttachments(files, picked), ""); }
+              catch (error) { edit(text, files, error.message); }
+            }}/>
               {coordinatorDetails}
             </>}
             <Button variant="default" type="submit" className="primary send-message" aria-label="Send" title="Enter to send · Shift+Enter for a new line" disabled={!canSend}>{expanded ? <ArrowUp/> : "Send"}</Button>

@@ -1,10 +1,45 @@
-import React, { useLayoutEffect, useRef } from "react";
+import React, { useId, useLayoutEffect, useRef, useState } from "react";
+import { captureRoute } from "./navigation";
 import { Dialog as Root, DialogContent, DialogTitle } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
 import { MessageCircleQuestion, X } from "lucide-react";
 import "./dialog.css";
 
-export function Dialog({ title, onClose, children, className = "", placement = "center", pageKey, titleAction, onExplain, initialFocus }) {
+// Scope a confirmation to the current view. Back and Forward never replay it.
+export function ConfirmAction({ title, trigger, action, submit, children, ...button }) {
+  const [review, setReview] = useState(null);
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const cancel = useRef(null);
+  const descriptionId = useId();
+  const close = () => { setReview(null); setError(""); };
+  // Closing a submitted review cannot recall the command. Keep its result at
+  // the original control, including when that control is inside another dialog.
+  const alert = error && <p className="notice error" role="alert">{error}</p>;
+  return <>
+    <Button {...button} type="button" aria-haspopup="dialog" disabled={button.disabled && !submitting}
+      aria-disabled={submitting || undefined} onClick={() => {
+      if (submitting) return;
+      setError("");
+      setReview({active:captureRoute()});
+    }}>{trigger}</Button>
+    {review?.active() ? <Dialog title={title} initialFocus={cancel} descriptionId={descriptionId} onClose={close}>
+      <div id={descriptionId}>{children}</div>
+      {alert}
+      <div className="dialog-footer">
+        <Button ref={cancel} variant="outline" onClick={close}>{submitting ? "Close" : "Cancel"}</Button>
+        <Button disabled={button.disabled || submitting} onClick={async () => {
+          setError("");
+          setSubmitting(true);
+          if (await submit(setError)) setReview(null);
+          setSubmitting(false);
+        }}>{action}</Button>
+      </div>
+    </Dialog> : alert}
+  </>;
+}
+
+export function Dialog({ title, onClose, children, className = "", placement = "center", pageKey, titleAction, onExplain, initialFocus, descriptionId }) {
   const opener = useRef(document.activeElement);
   const content = useRef(null);
   const previousPage = useRef(pageKey);
@@ -28,11 +63,13 @@ export function Dialog({ title, onClose, children, className = "", placement = "
     return () => window.removeEventListener("keydown", escape, true);
   }, [onClose]);
   return <Root open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent placement={placement} ref={content} aria-describedby={undefined} className={`workbench-dialog ${className}`}
+    <DialogContent placement={placement} ref={content} aria-describedby={descriptionId} className={`workbench-dialog ${className}`}
       onOpenAutoFocus={event => {
         if (!initialFocus?.current) return;
         event.preventDefault();
-        initialFocus.current.focus();
+        // Don't scroll a long confirmation past the destination and commit.
+        const belowFold = initialFocus.current.getBoundingClientRect().bottom > content.current.getBoundingClientRect().bottom;
+        (belowFold ? heading : initialFocus).current.focus();
       }}
       onEscapeKeyDown={event => {
         if (event.target.matches?.('input[role="combobox"][aria-expanded="true"]')) event.preventDefault();

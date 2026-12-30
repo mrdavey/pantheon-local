@@ -15,7 +15,10 @@ export function runTitle(run, { truncate = true } = {}) {
     .find(Boolean);
   const displayName = run.title_edited ? run.title : plainText(run.title || goal || "");
   const title = (displayName || "Untitled run").replace(/\s+/g, " ").trim();
-  if (!truncate) return title;
+  return truncate ? shortRunTitle(title) : title;
+}
+
+export function shortRunTitle(title) {
   const chars = Array.from(title);
   if (chars.length <= 80) return title;
   const prefix = chars.slice(0, 79).join("");
@@ -62,6 +65,10 @@ export function overTokenTarget(run) {
   return run.state === "budget" || ((run.input?.token_target || 0) > 0 && (run.tokens || 0) >= run.input.token_target);
 }
 
+export function canPauseRelease(release) {
+  return ["queued", "building", "built", "reading-baseline", "staged"].includes(release?.state);
+}
+
 export function suiteInUse(run) {
   return (run.turns || []).some(turn => turn.state === "running" &&
     (turn.role === "eval" || (turn.role === "worker" && run.state === "evaluating")));
@@ -73,10 +80,6 @@ export function canRetryMilestone(run, task) {
   if (run.state === "stopped" && (run.turns || []).some((t) => t.state === "running")) return false;
   if (["stopped", "blocked", "budget", "working"].includes(run.state)) return true;
   return Boolean(task.conflict) && ["evaluating", "review"].includes(run.state);
-}
-
-export function retryTokens(run) {
-  return overTokenTarget(run) ? 0 : undefined;
 }
 
 export function shortSummary(value, limit = 120) {

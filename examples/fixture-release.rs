@@ -17,6 +17,19 @@ fn main() -> Result<()> {
     let phase = env::args().nth(1).context("missing release phase")?;
     let req: Value = serde_json::from_reader(io::stdin().lock())?;
     let artifact = Path::new(field(&req, "artifact")?);
+    // Browser tests can pause their own adapter before and after the build.
+    // The build process never receives deployment environment variables.
+    if matches!(phase.as_str(), "build" | "status") {
+        let gate = env::current_exe()?.with_extension(format!("wait-for-{phase}"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while gate.exists() {
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "release {phase} timed out"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
     match phase.as_str() {
         "build" => {
             fs::copy(

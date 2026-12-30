@@ -163,6 +163,7 @@ form > :last-child { margin-bottom: 0; }
 fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 8px; display: flex; flex-wrap: wrap; align-items: start; align-content: start; gap: 0 .95rem; }
 legend { font-size: .91rem; font-weight: 600; }
 .checkbox, .actions, .activity { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .7rem; }
+:is(.actions, .page-heading, .agent-actions) > button { max-width:100%; overflow-wrap:anywhere; }
 .checkbox { flex-wrap: nowrap; min-height: 44px; }
 summary { cursor: pointer; min-height: 44px; padding: .7rem 0; font-weight: 550; }
 .answer > button { margin-inline-end: .45rem; }
@@ -189,6 +190,9 @@ summary { cursor: pointer; min-height: 44px; padding: .7rem 0; font-weight: 550;
 .experiment > :is(h2, p, details, .actions) { margin: 0; }
 .experiment > details { border-bottom: 1px solid var(--line); }
 .experiment > label { width: min(14rem, 100%); }
+.selection-controls { display:flex; align-items:end; flex-wrap:wrap; gap:.65rem; }
+.selection-controls label { width:min(17rem,100%); min-width:0; }
+.selection-controls button { max-width:100%; overflow-wrap:anywhere; }
 .experiment-decision { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .75rem; margin-bottom: 1rem; }
 .experiment-decision > [data-slot="button"] { max-width: 100%; min-height: 44px; padding: .5rem .75rem; overflow-wrap: anywhere; }
 .charts-card h3 { margin: 0 0 .7rem; }

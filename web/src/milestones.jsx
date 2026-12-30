@@ -4,7 +4,8 @@ import { ActivityLog } from "./activity-log";
 import React, { useEffect, useMemo, useState, useId } from "react";
 import { Columns3, List, Network, Plus } from "lucide-react";
 import { Button } from "./components/ui/button";
-import { MilestoneTable } from "./milestone-table";
+import { MilestoneTable, milestoneSort } from "./milestone-table";
+import { CompactSort } from "./compact-sort";
 import { MilestoneLinks } from "./milestone-links";
 import { Card } from "./components/ui/card";
 import { Textarea } from "./components/ui/textarea";
@@ -12,9 +13,11 @@ import { Label } from "./components/ui/label";
 import { Dialog } from "./dialog";
 import { Markdown } from "./markdown";
 import { MilestoneTime } from "./milestone-time";
-import { Status, pendingConversation, preparingMilestones } from "./status";
-import { canRetryMilestone, retryTokens, shortSummary } from "./run-summary";
-import { RoutingEvidence, useMessageSender } from "./conversation";
+import { Loading, Status, pendingConversation, preparingMilestones } from "./status";
+import { shortSummary } from "./run-summary";
+import { MilestoneRetry } from "./milestone-retry";
+import { useRunPage } from "./run-page";
+import { conversationUnavailable, messageLimitError, RoutingEvidence, useMessageSender } from "./conversation";
 import { AssignmentMap } from "./assignment-map";
 
 function MilestoneDetails({ run, task, api, act, busy, explain, openMilestone, onClose, route, openMessages }) {
@@ -51,36 +54,13 @@ function MilestoneDetails({ run, task, api, act, busy, explain, openMilestone, o
 }
 
 function AssignmentFacts({ run, task, api, act, busy, openMilestone }) {
-  const [usage, setUsage] = useState(null),
-    [error, setError] = useState(""),
-    [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const request = new AbortController();
-    let timer;
-    async function load() {
-      try {
-        const data = await api(
-          `/runs/${run.id}/milestones/${encodeURIComponent(task.id)}/usage`,
-          undefined,
-          request.signal,
-        );
-        if (!request.signal.aborted) {
-          setUsage(data);
-          setError("");
-        }
-      } catch (e) {
-        if (!request.signal.aborted) setError(e.message);
-      }
-      if (task.state === "running" && !request.signal.aborted) timer = setTimeout(load, 3000);
-    }
-    load();
-    return () => {
-      request.abort();
-      clearTimeout(timer);
-    };
-  }, [api, run.id, task.id, task.state, run.pricing_revision, retry]);
+  const {data:usage, error, retry} = useRunPage(
+    api, `/runs/${run.id}/milestones/${encodeURIComponent(task.id)}/usage`,
+    `${task.state}:${run.pricing_revision}`, task.state === "running" ? 3000 : 0,
+  );
   return (
     <div className="work-details">
+      {!usage && !error && <Loading top>Loading milestone usage…</Loading>}
       <div className="milestone-meta">
         <Status state={task.state} />
         <span>Milestone {run.tasks.findIndex(t => t.id === task.id) + 1}</span>
@@ -134,7 +114,7 @@ function AssignmentFacts({ run, task, api, act, busy, openMilestone }) {
         {error && (
           <p role="alert">
             {error}{" "}
-            <Button variant="outline" onClick={() => setRetry((n) => n + 1)}>
+            <Button variant="outline" onClick={retry}>
               Reload usage
             </Button>
           </p>
@@ -151,17 +131,7 @@ function AssignmentFacts({ run, task, api, act, busy, openMilestone }) {
       {(task.finding || task.notes?.length > 0) && <section><h3>Latest update</h3><Markdown>{task.finding || task.notes.at(-1)}</Markdown></section>}
 
       {task.route && <RoutingEvidence route={task.route} />}
-      <div className="actions">
-        {canRetryMilestone(run, task) && (
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => act({ kind: "resume", task: task.id, tokens: retryTokens(run) })}
-          >
-            Retry milestone
-          </Button>
-        )}
-      </div>
+      <MilestoneRetry {...{run, task, act, busy}} />
     </div>
   );
 }
@@ -176,8 +146,11 @@ function AddTask({ run, act, busy, request, onClose, onReply }) {
   const replyId = reply?.id;
   const waiting = message?.state === "running" || message?.state === "queued";
   const text = draft ?? message?.text ?? "";
-  const canSubmit = text.trim() && !busy && !sending && !waiting && !reply && !pendingConversation(run);
-  const problem = error || (!sending && message?.error);
+  const limitError = messageLimitError(text);
+  const unavailable = conversationUnavailable(run);
+  const pending = pendingConversation(run);
+  const canSubmit = text.trim() && !limitError && !unavailable && !busy && !sending && !waiting && !reply && !pending;
+  const problem = limitError || error || (!sending && text === message?.text && message?.error);
 
   useEffect(() => {
     if (replyId) onReply(replyId);
@@ -189,12 +162,11 @@ function AddTask({ run, act, busy, request, onClose, onReply }) {
     const stillHere = captureRoute();
     setSending(true);
     setError("");
-    const id = await propose(text);
+    const id = await propose(text, undefined, setError);
     setSending(false);
     // The request can finish after the user has dismissed the dialog.
     if (!stillHere()) return;
     if (id) changeRoute({proposalRequest: id}, {replace:true});
-    else setError("Couldn’t request milestones. Your draft is still here. Try again.");
   }
 
   return (
@@ -206,12 +178,14 @@ function AddTask({ run, act, busy, request, onClose, onReply }) {
           rows={4}
           value={text}
           readOnly={sending || waiting}
-          onChange={(e) => setDraft(e.target.value)}
+          aria-invalid={!!limitError} aria-describedby={problem ? "task-error" : undefined}
+          onChange={(e) => { setDraft(e.target.value); setError(""); }}
         />
+        {problem && <p id="task-error" className="notice error" role="alert">{problem}</p>}
+        {!waiting && !sending && (unavailable || pending) && <p role="status">{unavailable || "Waiting for the coordinator’s reply."}</p>}
         <Button type="submit" disabled={!canSubmit}>Request milestones</Button>
       </form>
       {(sending || waiting) && <p role="status">{preparingMilestones}</p>}
-      {problem && <p role="alert">{problem}</p>}
     </Dialog>
   );
 }
@@ -230,6 +204,7 @@ const lanes = [
 const noTasks = [];
 export default function Milestones({ route, run, api, act, busy, explain, question, selected, setSelected, openProposalReply, openMessages }) {
   const view = views.some(([id]) => id === route.layout) ? route.layout : "table";
+  const sort = milestoneSort(route);
   const setView = layout => changeRoute({tab:"milestones", layout, milestone:null});
   const adding = route.tab === "milestones" && route.add === "task";
   const setAdding = open => changeRoute({tab:"milestones", add:open ? "task" : null, proposalRequest:null});
@@ -263,19 +238,21 @@ export default function Milestones({ route, run, api, act, busy, explain, questi
   }
   return (
     <section className="milestones-panel">
-      <div className="view-selector" aria-label="Milestone views">
-        {views.map(([id, label, Icon]) => (
-          <Button
-            key={id}
-            size="sm"
-            variant={view === id ? "secondary" : "ghost"}
-            aria-pressed={view === id}
-            onClick={() => setView(id)}
-          >
-            <Icon />
-            {label}
-          </Button>
-        ))}
+      <div className="view-selector">
+        <div role="group" aria-label="Milestone views" className="milestone-views">
+          {views.map(([id, label, Icon]) => (
+            <Button
+              key={id}
+              size="sm"
+              variant={view === id ? "secondary" : "ghost"}
+              aria-pressed={view === id}
+              onClick={() => setView(id)}
+            >
+              <Icon />
+              {label}
+            </Button>
+          ))}
+        </div>
         {run.task_start > 0 && (
           <Button size="sm" className="history-toggle" variant="outline" aria-pressed={earlier} onClick={() => setEarlier(!earlier)}>
             Earlier milestones
@@ -295,6 +272,7 @@ export default function Milestones({ route, run, api, act, busy, explain, questi
           <Plus />
           Add task
         </Button>
+        {view === "table" && tasks.length > 0 && <CompactSort label="Sort milestones by" {...sort} />}
       </div>
       {run.benchmark_note && (
         <Disclosure title="Model routing">
@@ -310,7 +288,7 @@ export default function Milestones({ route, run, api, act, busy, explain, questi
       ) : !tasks.length ? (
         <p>Milestones appear when the coordinator finishes planning.</p>
       ) : view === "table" ? (
-        <MilestoneTable {...{ run, tasks, api, act, busy, card, question }} onSelect={setSelected} />
+        <MilestoneTable {...{ run, tasks, api, act, busy, card, question, sort }} onSelect={setSelected} />
       ) : (
         <div className="kanban">
           {lanes.map(([label, states], i) => {

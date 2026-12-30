@@ -2,10 +2,10 @@
 .runs-index > header,.run-tools,.run-filters,.run-groups,.runs-index h1,.run-context,.run-context span,.run-completion > span {
   display:flex; align-items:center; gap:.65rem; min-width:0;
 }
-.runs-index > header,.run-tools { justify-content:space-between; }
+.runs-index > header,.run-tools { justify-content:space-between; flex-wrap:wrap; }
 .runs-index h1 { margin:0; }
 .run-total { font:500 .86rem/1.45 var(--mono); letter-spacing:0; color:var(--muted); padding:.1rem .5rem; border:1px solid var(--line); border-radius:.5rem; font-variant-numeric:tabular-nums; }
-.run-tools { margin:1.4rem 0 .95rem; flex-wrap:wrap; }
+.run-tools { margin:1.4rem 0 .95rem; }
 .run-groups { gap:.18rem; max-width:100%; padding:.2rem; margin:-.2rem; overflow-x:auto; scrollbar-width:thin; }
 .run-groups button { color:var(--muted); padding:.45rem .7rem; min-height:2.45rem; font-size:.87rem; }
 .run-groups button[aria-pressed=true] { background:var(--clay-wash); color:var(--ink); }
@@ -25,6 +25,7 @@
 .runs-index th:nth-child(2) { width:19%; }
 .runs-index th:nth-child(3), .runs-index th:nth-child(4) { width:15%; }
 .runs-index td:not(:first-child) { color:var(--muted); font-size:.84rem; }
+.runs-index .state { max-width:100%; white-space:normal; text-align:start; }
 .runs-index td a { font-weight:580; font-size:.95rem; color:var(--ink); text-decoration:none; }
 .runs-index tr:hover td a,.runs-index td a:focus-visible { color:var(--clay); text-decoration:underline; }
 .runs-index th button { font-size:.8rem; padding:.4rem 0; color:inherit; gap:.3rem; white-space:nowrap; }
@@ -38,7 +39,7 @@
 .run-meter { width:min(5cqw,4.3rem); height:.33rem; border-radius:1rem; background:var(--line); overflow:hidden; }
 .run-meter i { display:block; background:var(--green); height:100%; }
 .no-progress { font-size:.81rem; }
-.mobile-unit,.compact-sort { display:none; }
+.mobile-unit { display:none; }
 .empty-runs { display:grid; justify-items:center; gap:.4rem; padding:clamp(2rem,7vw,6rem) 1rem; border:1px dashed var(--line); border-radius:var(--radius); }
 .empty-runs > svg { width:1.75rem; height:1.75rem; color:var(--muted); }
 @container (max-width:58rem) {
@@ -48,15 +49,11 @@
 @container (max-width:53rem) {
   .runs-index table,.runs-index tbody { display:block; }
   .runs-index thead { display:none; }
-  .compact-sort { display:flex; justify-content:flex-end; align-items:center; gap:.25rem; margin:-.35rem 0 .5rem; color:var(--muted); font-size:.86rem; }
-  .compact-sort [data-slot=native-select-wrapper] { width:auto; }
-  .compact-sort select { height:44px; padding-block:0; padding-left:.4rem; background:none; border:0; box-shadow:none; }
-  .compact-sort button { width:44px; height:44px; padding:0; }
+  .runs-index .compact-sort { display:flex; }
   .runs-index .open-row { display:grid; grid-template-columns:minmax(0,1fr) auto; padding:1rem; align-items:start; gap:.6rem; border-bottom:1px solid var(--line); }
   .runs-index .open-row:last-child { border-bottom:0; }
   .runs-index .open-row td,.runs-index .open-row td:first-child { min-width:0; border:0; width:auto; padding:0; }
   .runs-index .open-row td:nth-child(even) { text-align:end; }
-  .runs-index .open-row td:nth-child(2) { max-width:9rem; }
   .runs-index .open-row td:last-child { grid-column:1/-1; font-size:.8rem; }
   .run-completion > span { display:inline; white-space:normal; }
   .run-meter { display:none; }
@@ -69,5 +66,18 @@
   .run-filters [data-slot=native-select-wrapper] { max-width:47%; }
   .run-filters :is(input[type=search],select),.run-groups button { min-height:44px; }
   .run-filters input[type=search] { font-size:16px; }
-
+}
+@container (max-width:24rem) {
+  .runs-index .open-row td:nth-child(-n+2) { grid-column:1/-1; text-align:start; }
+  .run-groups { justify-content:space-between; }
+  .run-groups button { flex:1 0 auto; flex-direction:column; gap:0; padding-inline:.15rem; }
+  .run-groups button:first-child { flex:none; min-width:44px; }
+  .run-filters { flex-wrap:wrap; }
+  .run-search { flex-basis:100%; }
+  .run-filters [data-slot=native-select-wrapper] { max-width:none; width:100%; }
+}
+@container (max-width:17rem) {
+  .run-groups { flex-wrap:wrap; }
+  .runs-index .open-row { grid-template-columns:minmax(0,1fr); }
+  .runs-index .open-row td:nth-child(even) { text-align:start; }
 }

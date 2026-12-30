@@ -2,16 +2,28 @@ import React, { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./components/ui/table";
-import { Status, statusLabel } from "./status";
-import { canRetryMilestone, retryTokens } from "./run-summary";
+import { Loading, Status, statusLabel } from "./status";
+import { changeRoute } from "./navigation";
+import { MilestoneRetry } from "./milestone-retry";
 
-const columns = ["Milestone", "Owner", "Status", "Completed"];
+const headings = { milestone: "Milestone", owner: "Owner", status: "Status", completed: "Completed" };
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-export function MilestoneTable({ run, tasks, api, act, busy, onSelect, card, question }) {
-  const [sort, setSort] = useState(null);
+export function milestoneSort(route) {
+  const column = Object.hasOwn(headings, route.taskSort) ? route.taskSort : "milestone";
+  const descending = route.taskOrder === "desc";
+  function sortBy(key) {
+    const desc = column === key ? !descending : key === "completed";
+    changeRoute({taskSort:key, taskOrder:desc ? "desc" : "asc"});
+  }
+  return { headings, column, descending, sortBy };
+}
+
+export function MilestoneTable({ run, tasks, api, act, busy, onSelect, card, question, sort }) {
+  const { column, descending, sortBy } = sort;
   const [receipts, setReceipts] = useState({});
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState(""),
     [retry, setRetry] = useState(0);
   const finished = useMemo(
@@ -23,6 +35,8 @@ export function MilestoneTable({ run, tasks, api, act, busy, onSelect, card, que
     .map((t) => t.id)
     .join(",");
   useEffect(() => {
+    setLoading(Boolean(missing));
+    setError("");
     if (!missing) return;
     const controller = new AbortController();
     api("/runs/" + run.id + "/milestones/completions", undefined, controller.signal)
@@ -34,26 +48,28 @@ export function MilestoneTable({ run, tasks, api, act, busy, onSelect, card, que
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
   }, [api, run.id, missing, retry]);
   const rows = tasks.map((task, index) => ({
     task,
-    Milestone: index,
-    Owner: task.worker || "",
-    Status: statusLabel(task.state),
-    Completed:
+    milestone: index,
+    owner: task.worker || "",
+    status: statusLabel(task.state),
+    completed:
       task.state === "committed" ? (task.completed_at ?? finished.get(task.id) ?? receipts[task.id]) : null,
   }));
-  if (sort)
-    rows.sort((a, b) => {
-      const x = a[sort.key],
-        y = b[sort.key];
-      if (x == null || y == null) return Number(x == null) - Number(y == null);
-      return (typeof x === "number" ? x - y : collator.compare(x, y)) * sort.direction;
-    });
+  rows.sort((a, b) => {
+    const x = a[column], y = b[column];
+    if (x == null || y == null) return Number(x == null) - Number(y == null);
+    return (typeof x === "number" ? x - y : collator.compare(x, y)) * (descending ? -1 : 1);
+  });
   return (
     <>
+      {loading && <Loading top>Loading completion dates…</Loading>}
       {error && missing && (
         <p role="alert">
           {error}{" "}
@@ -65,23 +81,21 @@ export function MilestoneTable({ run, tasks, api, act, busy, onSelect, card, que
       <Table aria-label="Milestones" className="milestone-table">
         <TableHeader>
           <TableRow>
-            {columns.map((key) => {
-              const active = sort?.key === key;
-              const Icon = active ? (sort.direction === 1 ? ArrowUp : ArrowDown) : ChevronsUpDown;
+            {Object.entries(headings).map(([key, label]) => {
+              const active = column === key;
+              const Icon = active ? (descending ? ArrowDown : ArrowUp) : ChevronsUpDown;
               return (
                 <TableHead
                   key={key}
                   scope="col"
-                  aria-sort={active ? (sort.direction === 1 ? "ascending" : "descending") : "none"}
+                  aria-sort={active ? (descending ? "descending" : "ascending") : "none"}
                 >
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() =>
-                      setSort({ key, direction: active ? -sort.direction : key === "Completed" ? -1 : 1 })
-                    }
+                    onClick={() => sortBy(key)}
                   >
-                    {key}
+                    {label}
                     <Icon />
                   </Button>
                 </TableHead>
@@ -90,12 +104,12 @@ export function MilestoneTable({ run, tasks, api, act, busy, onSelect, card, que
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map(({ task, Completed }) => (
+          {rows.map(({ task, completed }) => (
             <TableRow
               key={task.id}
               className="open-row"
               onClick={(event) => {
-                if (!event.target.closest("button,a,form")) {
+                if (event.currentTarget.contains(event.target) && !event.target.closest("button,a,form")) {
                   event.currentTarget.querySelector("[data-task]").focus({ preventScroll: true });
                   onSelect(task.id);
                 }
@@ -108,19 +122,10 @@ export function MilestoneTable({ run, tasks, api, act, busy, onSelect, card, que
               <TableCell>{task.worker}</TableCell>
               <TableCell>
                 <Status state={task.state} />
-                {canRetryMilestone(run, task) && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => act({ kind: "resume", task: task.id, tokens: retryTokens(run) })}
-                  >
-                    Retry milestone
-                  </Button>
-                )}
+                <MilestoneRetry {...{run, task, act, busy}} compact />
               </TableCell>
               <TableCell>
-                {Completed == null ? (
+                {completed == null ? (
                   <span
                     className="muted"
                     aria-label={task.state === "committed" ? "Completion time unavailable" : "Not completed"}
@@ -129,10 +134,10 @@ export function MilestoneTable({ run, tasks, api, act, busy, onSelect, card, que
                   </span>
                 ) : (
                   <time
-                    dateTime={new Date(Completed).toISOString()}
-                    title={new Date(Completed).toLocaleString()}
+                    dateTime={new Date(completed).toISOString()}
+                    title={new Date(completed).toLocaleString()}
                   >
-                    {dateFormat.format(Completed)}
+                    {dateFormat.format(completed)}
                   </time>
                 )}
               </TableCell>

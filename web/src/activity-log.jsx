@@ -137,13 +137,18 @@ export function ActivityLog({ run, api, explain, route, milestone }) {
             </TableHeader>
             <TableBody>
               {result.items.map((row) => (
-                <TableRow key={row.id} className="open-row" tabIndex={0} aria-haspopup="dialog"
-                  aria-label={(row.role === "recovery" ? "View recovery for " : "View log for ") + name(row)}
-                  onClick={event => {event.currentTarget.focus({preventScroll:true}); select(row);}}
-                  onKeyDown={event => {
-                    if (event.key === "Enter" || event.key === " ") {event.preventDefault(); select(row);}
+                <TableRow key={row.id} className="open-row"
+                  onClick={event => {
+                    event.currentTarget.querySelector("button").focus({preventScroll:true});
+                    select(row);
                   }}>
-                  <TableCell><strong>{name(row)}</strong><Badge variant="secondary" className="activity-type">{activityRoles[row.role] || row.role}</Badge></TableCell>
+                  <TableCell>
+                    <Button variant="ghost" className="activity-entry" aria-haspopup="dialog"
+                      aria-label={(row.role === "recovery" ? "View recovery for " : "View log for ") + name(row)}>
+                      <strong>{name(row)}</strong>
+                    </Button>
+                    <Badge variant="secondary" className="activity-type">{activityRoles[row.role] || row.role}</Badge>
+                  </TableCell>
                   <TableCell>{row.agent || "—"}</TableCell>
                   <TableCell>
                     <Status state={row.state} />
